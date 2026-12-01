@@ -119,6 +119,37 @@ def test_freshness_check_runs_only_on_the_drift_job() -> None:
     ) in drift
     assert "issues: write" in drift
     assert _ci_text().count("issues: write") == 1
+    assert "timeout-minutes: 20" in drift
+
+
+def test_drift_check_carries_unreachable_hosts_between_runs() -> None:
+    """The previous run's freshness-state artifact feeds --previous-state; this run's is kept."""
+    jobs = _jobs_section(_ci_text())
+    drift = _job_block(jobs, "drift-check")
+    assert "      actions: read" in drift
+    assert "actions/cache" not in drift
+    assert "--workflow ci.yml --branch main" in drift
+    assert "--status completed" in drift
+    assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2" in drift
+    assert "run-id: ${{ steps.previous-state.outputs.run_id }}" in drift
+    assert "if: ${{ !cancelled() && steps.previous-state.outputs.found == 'true' }}" in drift
+    assert "--previous-state freshness-state-previous/freshness-state.json" in drift
+    assert "--state-out freshness-state/freshness-state.json" in drift
+    upload = drift.split("- name: Upload freshness state", 1)[1].split("- name:", 1)[0]
+    assert "if: ${{ !cancelled() }}" in upload
+    assert "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2" in upload
+    assert "name: freshness-state" in upload
+    assert "retention-days: 30" in upload
+    order = [
+        drift.index("- name: Download previous freshness state"),
+        drift.index("- name: Check official source freshness"),
+        drift.index("- name: Upload freshness state"),
+        drift.index("- name: Create Issue on Failure"),
+    ]
+    assert order == sorted(order)
+    for job_id in EXPECTED_JOBS:
+        if job_id != "drift-check":
+            assert "freshness-state" not in _job_block(jobs, job_id)
     for job_id in EXPECTED_JOBS:
         if job_id == "drift-check":
             continue

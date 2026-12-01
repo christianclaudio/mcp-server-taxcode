@@ -12,6 +12,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+import httpcore
 import pytest
 
 from tests.fake_network import FakeNetwork, answer
@@ -22,13 +23,27 @@ sys.path.insert(0, str(scripts_dir))
 import check_source_freshness as freshness  # noqa: E402
 
 PUBLIC_IP = "93.184.215.14"
+# Each test host resolves to its own address, so one host can be made unreachable.
+HOST_IPS = {
+    "files.vendor.test": PUBLIC_IP,
+    "pages.vendor.test": "93.184.215.15",
+    "news.vendor.test": "93.184.215.16",
+    "hacienda.vendor.test": "93.184.215.17",
+}
+FILES_IP = HOST_IPS["files.vendor.test"]
+NEWS_IP = HOST_IPS["news.vendor.test"]
 PDF_URL = "https://files.vendor.test/sample.pdf"
 HTML_URL = "https://pages.vendor.test/guide"
 OPEN_URL = "https://files.vendor.test/unpinned.pdf"
 NEWS_URL = "https://news.vendor.test/newsroom/news-releases-for-current-month"
 LIST_URL = "https://hacienda.vendor.test/publicaciones-oficiales"
+SECOND_URL = "https://files.vendor.test/second.pdf"
 PDF_BODY = b"%PDF-1.4\nfreshness-match\n"
 OTHER_PDF = b"%PDF-1.4\nfreshness-other\n"
+
+
+def _resolve(host: str, *args: Any, **kwargs: Any) -> Any:
+    return answer(HOST_IPS.get(host, PUBLIC_IP))
 
 
 class RoutedNetwork(FakeNetwork):
@@ -177,6 +192,8 @@ def _run(
     watch_text: str | None = None,
     today: date = DEFAULT_TODAY,
     fail: set[str] | None = None,
+    net: RoutedNetwork | None = None,
+    state_args: list[str] | None = None,
 ) -> tuple[int, str, RoutedNetwork]:
     data, watch_path = _tree(
         tmp_path,
@@ -186,17 +203,31 @@ def _run(
         watch=watch,
         watch_text=watch_text,
     )
-    net = RoutedNetwork(routes)
+    if net is None:
+        net = RoutedNetwork(routes)
     if fail:
         net.fail = set(fail)
     freshness._today = lambda: today  # type: ignore[method-assign]
+    argv = ["--data-dir", str(data), "--watch", str(watch_path), *(state_args or [])]
     try:
         with net.patches(), pytest.MonkeyPatch.context() as monkey:
-            monkey.setattr("socket.getaddrinfo", lambda *a, **k: answer(PUBLIC_IP))
-            code = freshness.main(["--data-dir", str(data), "--watch", str(watch_path)])
+            monkey.setattr("socket.getaddrinfo", _resolve)
+            code = freshness.main(argv)
     finally:
         freshness._today = date.today  # type: ignore[method-assign]
     return code, "", net
+
+
+@pytest.fixture(autouse=True)
+def waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Retries record their backoff here instead of sleeping."""
+    recorded: list[float] = []
+
+    async def fake_sleep(seconds: float) -> None:
+        recorded.append(seconds)
+
+    monkeypatch.setattr(freshness, "_sleep", fake_sleep)
+    return recorded
 
 
 def _output(capsys: pytest.CaptureFixture[str]) -> str:
@@ -208,7 +239,9 @@ def test_matching_hash_is_fresh(tmp_path: Path, capsys: pytest.CaptureFixture[st
     code, _, net = _run(tmp_path, _routes())
     text = _output(capsys)
     assert code == 0
-    assert text.splitlines()[-1] == "checked 1, changed 0, gone 0, unpinned 0, newer 0"
+    assert text.splitlines()[-1] == (
+        "checked 1, changed 0, gone 0, unpinned 0, newer 0, unreachable 0"
+    )
     assert "❌" not in text
     assert net.hits["/sample.pdf"] == 1
 
@@ -290,7 +323,9 @@ def test_unpinned_record_is_never_fetched(
     text = _output(capsys)
     assert code == 0
     assert "⚠️ unpinned: us-open https://files.vendor.test/unpinned.pdf" in text
-    assert text.splitlines()[-1] == "checked 1, changed 0, gone 0, unpinned 1, newer 0"
+    assert text.splitlines()[-1] == (
+        "checked 1, changed 0, gone 0, unpinned 1, newer 0, unreachable 0"
+    )
     assert "/unpinned.pdf" not in net.hits
 
 
@@ -396,10 +431,10 @@ def test_zero_slugs_fail_the_monitor(tmp_path: Path, capsys: pytest.CaptureFixtu
 def test_every_connection_error_fails_the_monitor(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    code, _, _net = _run(tmp_path, _routes(), fail={PUBLIC_IP})
+    code, _, _net = _run(tmp_path, _routes(), fail=set(HOST_IPS.values()))
     text = _output(capsys)
     assert code == 2
-    assert "::error::freshness monitor failed:" in text
+    assert "::error::freshness monitor failed: every request failed" in text
     assert "❌ Source changed" not in text
 
 
@@ -409,7 +444,7 @@ def test_malformed_watch_file_fails_before_the_network(
     data, watch_path = _tree(tmp_path, watch_text="{")
     net = RoutedNetwork(_routes())
     with net.patches(), pytest.MonkeyPatch.context() as monkey:
-        monkey.setattr("socket.getaddrinfo", lambda *a, **k: answer(PUBLIC_IP))
+        monkey.setattr("socket.getaddrinfo", _resolve)
         code = freshness.main(["--data-dir", str(data), "--watch", str(watch_path)])
     text = _output(capsys)
     assert code == 2
@@ -417,8 +452,187 @@ def test_malformed_watch_file_fails_before_the_network(
     assert net.attempts == []
 
 
-def test_a_5xx_is_retried_once(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_5xx_is_retried(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], waits: list[float]
+) -> None:
     code, _, net = _run(tmp_path, _routes(pdf=[(503, b"busy"), (200, PDF_BODY)]))
     assert code == 0
     assert net.hits["/sample.pdf"] == 2
+    assert waits == [2.0]
     assert "❌" not in _output(capsys)
+
+
+def test_a_5xx_on_every_attempt_fails_the_monitor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, net = _run(tmp_path, _routes(pdf=[(503, b"busy")]))
+    text = _output(capsys)
+    assert code == 2
+    assert net.hits["/sample.pdf"] == 3
+    assert "unreachable" not in text.splitlines()[0]
+
+
+class FlakyNetwork(RoutedNetwork):
+    """The first connect to each listed address fails; later ones succeed."""
+
+    def __init__(self, routes: dict[str, list[tuple[int, bytes]]], flaky: set[str]) -> None:
+        super().__init__(routes)
+        self.flaky = set(flaky)
+
+    def _connect(self, host: str, port: int) -> bytearray:
+        if host in self.flaky:
+            self.flaky.discard(host)
+            self.attempts.append((host, port))
+            raise httpcore.ConnectError(f"connect to {host} failed")
+        return super()._connect(host, port)
+
+
+def _state(tmp_path: Path, previous: list[str] | None) -> tuple[list[str], Path]:
+    out = tmp_path / "state" / "freshness-state.json"
+    args = ["--state-out", str(out)]
+    if previous is not None:
+        before = tmp_path / "previous.json"
+        before.write_text(json.dumps(previous), encoding="utf-8")
+        args += ["--previous-state", str(before)]
+    return args, out
+
+
+def _hosts(path: Path) -> list[str]:
+    hosts: list[str] = json.loads(path.read_text(encoding="utf-8"))
+    return hosts
+
+
+def test_one_unreachable_host_warns_and_is_saved(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], waits: list[float]
+) -> None:
+    args, out = _state(tmp_path, None)
+    code, _, net = _run(tmp_path, _routes(), fail={FILES_IP}, state_args=args)
+    text = _output(capsys)
+    assert code == 0
+    assert (
+        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)" in text
+    )
+    assert text.splitlines()[-1] == (
+        "checked 0, changed 0, gone 0, unpinned 0, newer 0, unreachable 1"
+    )
+    assert "::error::" not in text
+    assert _hosts(out) == ["files.vendor.test"]
+    assert [host for host, _ in net.attempts].count(FILES_IP) == 3
+    assert waits == [2.0, 5.0]
+
+
+def test_the_same_host_unreachable_twice_in_a_row_fails(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, ["files.vendor.test"])
+    code, _, _net = _run(tmp_path, _routes(), fail={FILES_IP}, state_args=args)
+    text = _output(capsys)
+    assert code == 2
+    assert (
+        "::error::freshness monitor failed: unreachable in consecutive runs: files.vendor.test"
+        in text
+    )
+    assert _hosts(out) == ["files.vendor.test"]
+
+
+def test_a_recovered_host_is_cleared(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    args, out = _state(tmp_path, ["files.vendor.test"])
+    code, _, _net = _run(tmp_path, _routes(), state_args=args)
+    text = _output(capsys)
+    assert code == 0
+    assert "unreachable 0" in text.splitlines()[-1]
+    assert _hosts(out) == []
+
+
+def test_different_hosts_in_a_row_do_not_chain(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, ["pages.vendor.test"])
+    code, _, _net = _run(tmp_path, _routes(), fail={FILES_IP}, state_args=args)
+    text = _output(capsys)
+    assert code == 0
+    assert "::error::" not in text
+    assert _hosts(out) == ["files.vendor.test"]
+
+
+def test_a_change_with_an_unreachable_host_is_stale(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, _, _net = _run(tmp_path, _routes(news=_newsroom(2028)), fail={FILES_IP})
+    text = _output(capsys)
+    assert code == 1
+    assert "❌ Newer publication: IRS inflation adjustments for tax year 2028 (" in text
+    assert "⚠️ unreachable: us-sample" in text
+
+
+def test_success_on_the_second_attempt_is_fresh(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], waits: list[float]
+) -> None:
+    net = FlakyNetwork(_routes(), {FILES_IP})
+    args, out = _state(tmp_path, None)
+    code, _, _net = _run(tmp_path, _routes(), net=net, state_args=args)
+    text = _output(capsys)
+    assert code == 0
+    assert "unreachable:" not in text
+    assert net.hits["/sample.pdf"] == 1
+    assert waits == [2.0]
+    assert _hosts(out) == []
+
+
+def test_a_dead_host_is_not_asked_for_its_other_urls(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    extra = [
+        {
+            "kind": "publication",
+            "id": "us-second",
+            "url": SECOND_URL,
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-18",
+        }
+    ]
+    code, _, net = _run(tmp_path, _routes(), extra_entries=extra, fail={FILES_IP})
+    text = _output(capsys)
+    assert code == 0
+    assert [host for host, _ in net.attempts].count(FILES_IP) == 3
+    assert "⚠️ unreachable: us-second https://files.vendor.test/second.pdf" in text
+    assert text.splitlines()[-1].endswith("unreachable 2")
+
+
+def test_an_unreachable_watcher_page_warns(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, None)
+    code, _, _net = _run(tmp_path, _routes(), fail={NEWS_IP}, state_args=args)
+    text = _output(capsys)
+    assert code == 0
+    assert f"⚠️ unreachable: irs_newsroom_url {NEWS_URL} (news.vendor.test)" in text
+    assert text.splitlines()[-1] == (
+        "checked 1, changed 0, gone 0, unpinned 0, newer 0, unreachable 1"
+    )
+    assert _hosts(out) == ["news.vendor.test"]
+
+
+def test_a_malformed_previous_state_fails_the_monitor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, None)
+    (tmp_path / "previous.json").write_text("{", encoding="utf-8")
+    args += ["--previous-state", str(tmp_path / "previous.json")]
+    code, _, net = _run(tmp_path, _routes(), state_args=args)
+    text = _output(capsys)
+    assert code == 2
+    assert "malformed previous state" in text
+    assert net.attempts == []
+    assert _hosts(out) == []
+
+
+def test_a_missing_previous_state_is_empty(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, None)
+    args += ["--previous-state", str(tmp_path / "absent.json")]
+    code, _, _net = _run(tmp_path, _routes(), fail={FILES_IP}, state_args=args)
+    assert code == 0
+    assert _hosts(out) == ["files.vendor.test"]
+    _output(capsys)
