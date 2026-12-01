@@ -353,11 +353,15 @@ async def _get_once(client: httpx.AsyncClient, url: str) -> FetchResult:
     return FetchResult(error=last_error, unreachable=True)
 
 
-async def _fetch_all(urls: list[str], dead: set[str]) -> dict[str, FetchResult]:
+async def _fetch_all(
+    urls: list[str], dead: set[str], probed: set[str]
+) -> dict[str, FetchResult]:
     """GET each URL. At most four at a time, and one at a time per host.
 
     A host that ends up unreachable is added to ``dead``; its remaining URLs, in this
-    call or a later one sharing ``dead``, are marked unreachable without a request.
+    call or a later one sharing ``dead``, are marked unreachable without a request. A host
+    is added to ``probed`` as soon as one of its requests returns, so a run cancelled
+    mid-fetch keeps the outage history of every host it never heard back from.
     """
     global_sem = asyncio.Semaphore(_GLOBAL_CONCURRENCY)
     host_sems: dict[str, asyncio.Semaphore] = {}
@@ -370,6 +374,7 @@ async def _fetch_all(urls: list[str], dead: set[str]) -> dict[str, FetchResult]:
                 return url, FetchResult(error=f"skipped: {host} unreachable", unreachable=True)
             async with global_sem:
                 result = await _get_once(client, url)
+            probed.add(host)
             if result.unreachable:
                 dead.add(host)
             return url, result
@@ -561,14 +566,6 @@ async def run_check(
     return code
 
 
-async def _probe(urls: list[str], dead: set[str], probed: set[str]) -> dict[str, FetchResult]:
-    # A host counts as probed only once its request has returned, so a run cancelled
-    # mid-fetch keeps the outage history of hosts it never heard back from.
-    fetched = await _fetch_all(urls, dead)
-    probed.update(_host(url) for url in urls)
-    return fetched
-
-
 async def _run_check(
     data_dir: Path,
     watch_path: Path,
@@ -594,7 +591,7 @@ async def _run_check(
         report.lines.append(f"⚠️ unpinned: {row.manifest_id} {row.url}")
     pages = _watcher_pages(watch)
     labels = ("irs_newsroom_url", "hacienda_listing_url", "hacienda_listing_url")
-    fetched = await _probe(pages, dead, probed)
+    fetched = await _fetch_all(pages, dead, probed)
     for label, url in zip(labels, pages, strict=True):
         result = fetched[url]
         if result.unreachable:
@@ -625,7 +622,7 @@ async def _run_check(
             return _fail(report, hacienda_problem)
     _calendar_backstop(newest, report)
     unique = list(dict.fromkeys(row.url for row in pinned))
-    bodies = await _probe(unique, dead, probed) if unique else {}
+    bodies = await _fetch_all(unique, dead, probed) if unique else {}
     done.append(True)
     if all(result.unreachable for result in [*fetched.values(), *bodies.values()]):
         for row in pinned:

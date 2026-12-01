@@ -721,7 +721,7 @@ def test_a_previous_state_path_that_cannot_be_checked_fails_the_monitor(
 def test_a_cancelled_fetch_keeps_the_hosts_it_was_probing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def cancelled(urls: list[str], dead: set[str]) -> dict[str, Any]:
+    async def cancelled(urls: list[str], dead: set[str], probed: set[str]) -> dict[str, Any]:
         raise asyncio.CancelledError
 
     monkeypatch.setattr(freshness, "_fetch_all", cancelled)
@@ -730,6 +730,31 @@ def test_a_cancelled_fetch_keeps_the_hosts_it_was_probing(
         _run(tmp_path, _routes(), state_args=args)
     _output(capsys)
     # No request came back, so the newsroom host was never really probed.
+    assert _hosts(out) == ["news.vendor.test"]
+
+
+def test_a_cancelled_fetch_clears_hosts_that_already_answered(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_get_once = freshness._get_once
+    answered: list[str] = []
+
+    async def get_once(client: Any, url: str) -> Any:
+        if "news.vendor.test" in url:
+            # Cancelled only after the Hacienda host has answered.
+            while not answered:
+                await asyncio.sleep(0)
+            raise asyncio.CancelledError
+        result = await real_get_once(client, url)
+        answered.append(url)
+        return result
+
+    monkeypatch.setattr(freshness, "_get_once", get_once)
+    args, out = _state(tmp_path, ["hacienda.vendor.test", "news.vendor.test"])
+    with pytest.raises(asyncio.CancelledError):
+        _run(tmp_path, _routes(), state_args=args)
+    _output(capsys)
+    # Hacienda answered before the cancel, so it is cleared; the newsroom never did.
     assert _hosts(out) == ["news.vendor.test"]
 
 
