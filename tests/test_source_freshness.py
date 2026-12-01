@@ -671,6 +671,20 @@ def test_a_previous_state_that_is_not_utf8_fails_the_monitor(
     assert _hosts(out) == []
 
 
+def test_a_previous_state_path_that_is_a_directory_fails_the_monitor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, None)
+    (tmp_path / "previous-dir").mkdir()
+    args += ["--previous-state", str(tmp_path / "previous-dir")]
+    code, _, net = _run(tmp_path, _routes(), state_args=args)
+    text = _output(capsys)
+    assert code == 2
+    assert "malformed previous state: not a regular file" in text
+    assert net.attempts == []
+    assert _hosts(out) == []
+
+
 def test_a_state_file_that_cannot_be_written_fails_the_monitor(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

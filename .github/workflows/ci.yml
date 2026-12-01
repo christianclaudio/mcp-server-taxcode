@@ -360,9 +360,11 @@ jobs:
         run: uv run python scripts/check_openapi_drift.py
 
       - name: Find previous freshness state
-        # The hosts the previous completed drift-check run on main could not reach.
-        # Each event is listed on its own, so push and pull request runs cannot crowd
-        # the last weekly run out of the list. No run or no artifact means an empty list.
+        # The hosts the newest drift-check run on main that left a state artifact could
+        # not reach. Each event is listed on its own, so push and pull request runs cannot
+        # crowd the weekly runs out. Runs are tried newest first, and one with no artifact
+        # (a cancelled run, say) is skipped, so it cannot erase the outage history. No run
+        # with an artifact means an empty list.
         id: previous-state
         if: ${{ !cancelled() }}
         env:
@@ -370,17 +372,19 @@ jobs:
         run: |
           for event in schedule workflow_dispatch; do
             gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
-              --status completed --event "$event" --limit 1 --json databaseId,createdAt
+              --status completed --event "$event" --limit 10 --json databaseId,createdAt
           done > previous-runs.json
-          run_id=$(jq -rs 'add | sort_by(.createdAt) | last | .databaseId // empty' previous-runs.json)
+          run_id=""
           found=false
-          if [ -n "$run_id" ]; then
-            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?name=freshness-state" \
+          for candidate in $(jq -rs 'add | sort_by(.createdAt) | reverse | .[].databaseId' previous-runs.json); do
+            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$candidate/artifacts?name=freshness-state" \
               --jq '[.artifacts[] | select(.expired | not)] | length')
             if [ "${count:-0}" -gt 0 ]; then
+              run_id=$candidate
               found=true
+              break
             fi
-          fi
+          done
           echo "run_id=${run_id}" >> "$GITHUB_OUTPUT"
           echo "found=${found}" >> "$GITHUB_OUTPUT"
 
