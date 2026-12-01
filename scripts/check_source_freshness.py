@@ -353,9 +353,7 @@ async def _get_once(client: httpx.AsyncClient, url: str) -> FetchResult:
     return FetchResult(error=last_error, unreachable=True)
 
 
-async def _fetch_all(
-    urls: list[str], dead: set[str], probed: set[str]
-) -> dict[str, FetchResult]:
+async def _fetch_all(urls: list[str], dead: set[str], probed: set[str]) -> dict[str, FetchResult]:
     """GET each URL. At most four at a time, and one at a time per host.
 
     A host that ends up unreachable is added to ``dead``; its remaining URLs, in this
