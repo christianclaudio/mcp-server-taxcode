@@ -627,7 +627,7 @@ def test_a_malformed_previous_state_fails_the_monitor(
     assert code == 2
     assert "malformed previous state" in text
     assert net.attempts == []
-    assert not out.exists()
+    assert _hosts(out) == []
 
 
 def test_a_missing_previous_state_is_empty(
@@ -668,7 +668,7 @@ def test_a_previous_state_that_is_not_utf8_fails_the_monitor(
     assert code == 2
     assert "malformed previous state" in text
     assert net.attempts == []
-    assert not out.exists()
+    assert _hosts(out) == []
 
 
 def test_a_previous_state_path_that_is_a_directory_fails_the_monitor(
@@ -682,7 +682,7 @@ def test_a_previous_state_path_that_is_a_directory_fails_the_monitor(
     assert code == 2
     assert "malformed previous state:" in text
     assert net.attempts == []
-    assert not out.exists()
+    assert _hosts(out) == []
 
 
 def test_an_early_failure_keeps_hosts_it_never_probed(

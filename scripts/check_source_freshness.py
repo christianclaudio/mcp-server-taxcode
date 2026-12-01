@@ -533,9 +533,8 @@ async def run_check(
 
     A run that probes every URL saves only the hosts it could not reach. A run that stops
     before then also keeps every previous host it never probed, so an early failure does not
-    erase outage history it did not get to re-check. When the previous state itself is
-    malformed nothing is written: the next run then falls back to an older saved state
-    instead of an empty one.
+    erase outage history it did not get to re-check. A malformed previous state has
+    nothing valid to carry over, so only this run's unreachable hosts are written.
     """
     previous, state_problem = _load_state(previous_state)
     dead: set[str] = set()
@@ -544,8 +543,8 @@ async def run_check(
     try:
         code = await _run_check(data_dir, watch_path, previous, state_problem, dead, probed, done)
     finally:
-        if state_out is not None and previous is not None:
-            kept = dead if done else dead | (previous - probed)
+        if state_out is not None:
+            kept = dead if done or previous is None else dead | (previous - probed)
             try:
                 _write_state(state_out, kept)
             except OSError as exc:
