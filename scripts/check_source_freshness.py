@@ -488,19 +488,20 @@ def _warn_unreachable(report: Report, label: str, url: str) -> None:
 
 
 def _load_state(path: Path | None) -> tuple[set[str] | None, str | None]:
-    """Hosts the previous run could not reach. A missing path means none.
+    """Hosts the previous run could not reach. A missing file means none.
 
-    A path that exists but is not a regular file (a directory, say) is malformed: treating
-    it as missing would silently erase the outage history.
+    Only a missing file reads as empty. Any other read failure (a directory, say) is
+    malformed: treating it as missing would silently erase the outage history.
     """
-    if path is None or not path.exists():
+    if path is None:
         return set(), None
-    if not path.is_file():
-        return None, "malformed previous state: not a regular file"
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set(), None
     except (OSError, ValueError) as exc:
-        # ValueError covers bad JSON and bytes that are not UTF-8.
+        # OSError covers a directory or an unreadable file; ValueError covers bad JSON
+        # and bytes that are not UTF-8.
         return None, f"malformed previous state: {exc}"
     if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
         return None, "malformed previous state: must be a JSON list of host names"

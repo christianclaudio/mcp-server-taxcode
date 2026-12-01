@@ -680,7 +680,7 @@ def test_a_previous_state_path_that_is_a_directory_fails_the_monitor(
     code, _, net = _run(tmp_path, _routes(), state_args=args)
     text = _output(capsys)
     assert code == 2
-    assert "malformed previous state: not a regular file" in text
+    assert "malformed previous state:" in text
     assert net.attempts == []
     assert _hosts(out) == []
 
