@@ -130,6 +130,11 @@ def test_drift_check_carries_unreachable_hosts_between_runs() -> None:
     assert "actions/cache" not in drift
     assert "--workflow ci.yml --branch main" in drift
     assert "--status completed" in drift
+    # Each event is listed on its own, so other runs cannot push the last weekly run out.
+    assert "for event in schedule workflow_dispatch; do" in drift
+    assert '--event "$event" --limit 1 --json databaseId,createdAt' in drift
+    assert "sort_by(.createdAt) | last" in drift
+    assert "--limit 50" not in drift
     assert "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2" in drift
     assert "run-id: ${{ steps.previous-state.outputs.run_id }}" in drift
     assert "if: ${{ !cancelled() && steps.previous-state.outputs.found == 'true' }}" in drift

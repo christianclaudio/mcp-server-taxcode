@@ -436,6 +436,9 @@ def test_every_connection_error_fails_the_monitor(
     assert code == 2
     assert "::error::freshness monitor failed: every request failed" in text
     assert "❌ Source changed" not in text
+    assert f"⚠️ unreachable: irs_newsroom_url {NEWS_URL} (news.vendor.test)" in text
+    assert "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf" in text
+    assert text.splitlines()[-1].endswith("unreachable 4")
 
 
 def test_malformed_watch_file_fails_before_the_network(
@@ -636,3 +639,48 @@ def test_a_missing_previous_state_is_empty(
     assert code == 0
     assert _hosts(out) == ["files.vendor.test"]
     _output(capsys)
+
+
+def test_a_repeated_unreachable_host_keeps_a_change_visible(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, ["files.vendor.test"])
+    routes = _routes(news=_newsroom(2028))
+    code, _, _net = _run(tmp_path, routes, fail={FILES_IP}, state_args=args)
+    text = _output(capsys)
+    assert code == 2
+    assert "unreachable in consecutive runs: files.vendor.test" in text
+    assert "❌ Newer publication: IRS inflation adjustments for tax year 2028 (" in text
+    assert text.splitlines()[-1] == (
+        "checked 0, changed 0, gone 0, unpinned 0, newer 1, unreachable 1"
+    )
+    assert _hosts(out) == ["files.vendor.test"]
+
+
+def test_a_previous_state_that_is_not_utf8_fails_the_monitor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, None)
+    (tmp_path / "previous.json").write_bytes(b"\xff\xfe")
+    args += ["--previous-state", str(tmp_path / "previous.json")]
+    code, _, net = _run(tmp_path, _routes(), state_args=args)
+    text = _output(capsys)
+    assert code == 2
+    assert "malformed previous state" in text
+    assert net.attempts == []
+    assert _hosts(out) == []
+
+
+def test_a_state_file_that_cannot_be_written_fails_the_monitor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    args = ["--state-out", str(blocker / "freshness-state.json")]
+    code, _, _net = _run(tmp_path, _routes(), state_args=args)
+    text = _output(capsys)
+    assert code == 2
+    assert "checked 1, changed 0, gone 0, unpinned 0, newer 0, unreachable 0" in text
+    assert text.splitlines()[-1].startswith(
+        "::error::freshness monitor failed: could not write state:"
+    )

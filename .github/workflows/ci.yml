@@ -361,15 +361,18 @@ jobs:
 
       - name: Find previous freshness state
         # The hosts the previous completed drift-check run on main could not reach.
-        # No run or no artifact means an empty list.
+        # Each event is listed on its own, so push and pull request runs cannot crowd
+        # the last weekly run out of the list. No run or no artifact means an empty list.
         id: previous-state
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
-            --status completed --limit 50 --json databaseId,event \
-            --jq '[.[] | select(.event == "schedule" or .event == "workflow_dispatch")][0].databaseId // empty')
+          for event in schedule workflow_dispatch; do
+            gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --branch main \
+              --status completed --event "$event" --limit 1 --json databaseId,createdAt
+          done > previous-runs.json
+          run_id=$(jq -rs 'add | sort_by(.createdAt) | last | .databaseId // empty' previous-runs.json)
           found=false
           if [ -n "$run_id" ]; then
             count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?name=freshness-state" \

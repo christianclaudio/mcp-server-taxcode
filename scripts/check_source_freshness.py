@@ -12,9 +12,11 @@ reach and ``--state-out`` writes this run's (a JSON list of host names).
 
 Exit 0 means fresh (warnings allowed). Exit 1 means at least one ``❌`` line (a pinned
 file changed or disappeared, or a newer publication is missing from the catalog). Exit 2
-means the monitor itself failed, including every host unreachable or the same host
-unreachable in two runs in a row; that is printed as ``::error::`` and is not reported
-as a changed source. The last line is
+means the monitor itself failed, including every host unreachable, the same host
+unreachable in two runs in a row, or a state file that cannot be read or written; that
+is printed as ``::error::``. Its ``❌`` lines are dropped so it is not reported as a
+changed source, except after a repeated unreachable host, when every other row was still
+checked and a change stays visible. The summary line is
 ``checked N, changed N, gone N, unpinned N, newer N, unreachable N``.
 """
 
@@ -130,10 +132,14 @@ class Report:
         )
 
 
-def _fail(report: Report, reason: str) -> int:
-    """Exit 2. ``❌`` lines are dropped so a monitor failure is not a changed source."""
+def _fail(report: Report, reason: str, *, keep_changes: bool = False) -> int:
+    """Exit 2. ``❌`` lines are dropped so a monitor failure is not a changed source.
+
+    ``keep_changes`` keeps them when every row was checked and only the run's
+    reachability failed, so a changed source is not hidden behind the failure.
+    """
     print(f"::error::freshness monitor failed: {reason}")
-    kept = [line for line in report.lines if not line.startswith("❌")]
+    kept = [line for line in report.lines if keep_changes or not line.startswith("❌")]
     for line in kept:
         print(line)
     print(report.summary())
@@ -487,7 +493,8 @@ def _load_state(path: Path | None) -> tuple[set[str] | None, str | None]:
         return set(), None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
+        # ValueError covers bad JSON and bytes that are not UTF-8.
         return None, f"malformed previous state: {exc}"
     if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
         return None, "malformed previous state: must be a JSON list of host names"
@@ -518,10 +525,15 @@ async def run_check(
     """Run the check. ``state_out``, when given, always receives this run's dead hosts."""
     dead: set[str] = set()
     try:
-        return await _run_check(data_dir, watch_path, previous_state, dead)
+        code = await _run_check(data_dir, watch_path, previous_state, dead)
     finally:
         if state_out is not None:
-            _write_state(state_out, dead)
+            try:
+                _write_state(state_out, dead)
+            except OSError as exc:
+                print(f"::error::freshness monitor failed: could not write state: {exc}")
+                code = 2
+    return code
 
 
 async def _run_check(
@@ -576,6 +588,8 @@ async def _run_check(
     unique = list(dict.fromkeys(row.url for row in pinned))
     bodies = await _fetch_all(unique, dead) if unique else {}
     if all(result.unreachable for result in [*fetched.values(), *bodies.values()]):
+        for row in pinned:
+            _warn_unreachable(report, row.manifest_id, row.url)
         return _fail(report, "every request failed at the connection level")
     for url, result in bodies.items():
         if result.error is not None and not result.unreachable:
@@ -590,7 +604,8 @@ async def _run_check(
             return _fail(report, report.failed)
     repeated = sorted(dead & previous)
     if repeated:
-        return _fail(report, f"unreachable in consecutive runs: {', '.join(repeated)}")
+        reason = f"unreachable in consecutive runs: {', '.join(repeated)}"
+        return _fail(report, reason, keep_changes=True)
     for line in report.lines:
         print(line)
     print(report.summary())
