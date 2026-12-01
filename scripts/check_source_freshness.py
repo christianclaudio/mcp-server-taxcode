@@ -27,6 +27,7 @@ import asyncio
 import hashlib
 import json
 import re
+import stat
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -490,18 +491,25 @@ def _warn_unreachable(report: Report, label: str, url: str) -> None:
 def _load_state(path: Path | None) -> tuple[set[str] | None, str | None]:
     """Hosts the previous run could not reach. A missing file means none.
 
-    Only a missing file reads as empty. Any other read failure (a directory, say) is
-    malformed: treating it as missing would silently erase the outage history.
+    Only a missing file reads as empty. Anything else that is not a readable regular file
+    is malformed: treating it as missing would silently erase the outage history. The
+    path is checked before it is opened, so a named pipe cannot block the run.
     """
     if path is None:
         return set(), None
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        mode = path.stat().st_mode
     except FileNotFoundError:
         return set(), None
+    except OSError as exc:
+        return None, f"malformed previous state: {exc}"
+    if not stat.S_ISREG(mode):
+        return None, f"malformed previous state: not a regular file: {path}"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        # OSError covers a directory or an unreadable file; ValueError covers bad JSON
-        # and bytes that are not UTF-8.
+        # OSError covers an unreadable file; ValueError covers bad JSON and bytes that
+        # are not UTF-8.
         return None, f"malformed previous state: {exc}"
     if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
         return None, "malformed previous state: must be a JSON list of host names"
@@ -554,8 +562,11 @@ async def run_check(
 
 
 async def _probe(urls: list[str], dead: set[str], probed: set[str]) -> dict[str, FetchResult]:
+    # A host counts as probed only once its request has returned, so a run cancelled
+    # mid-fetch keeps the outage history of hosts it never heard back from.
+    fetched = await _fetch_all(urls, dead)
     probed.update(_host(url) for url in urls)
-    return await _fetch_all(urls, dead)
+    return fetched
 
 
 async def _run_check(

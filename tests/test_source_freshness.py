@@ -5,8 +5,10 @@ HTTP is the fake socket layer. Nothing here opens a real connection.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import os
 import sys
 from datetime import date
 from pathlib import Path
@@ -680,9 +682,55 @@ def test_a_previous_state_path_that_is_a_directory_fails_the_monitor(
     code, _, net = _run(tmp_path, _routes(), state_args=args)
     text = _output(capsys)
     assert code == 2
+    assert "malformed previous state: not a regular file" in text
+    assert net.attempts == []
+    assert _hosts(out) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_previous_state_that_is_a_named_pipe_fails_without_blocking(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, None)
+    pipe = tmp_path / "previous.fifo"
+    os.mkfifo(pipe)
+    args += ["--previous-state", str(pipe)]
+    code, _, net = _run(tmp_path, _routes(), state_args=args)
+    text = _output(capsys)
+    assert code == 2
+    assert "malformed previous state: not a regular file" in text
+    assert net.attempts == []
+    assert _hosts(out) == []
+
+
+def test_a_previous_state_path_that_cannot_be_checked_fails_the_monitor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, None)
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    args += ["--previous-state", str(blocker / "previous.json")]
+    code, _, net = _run(tmp_path, _routes(), state_args=args)
+    text = _output(capsys)
+    assert code == 2
     assert "malformed previous state:" in text
     assert net.attempts == []
     assert _hosts(out) == []
+
+
+def test_a_cancelled_fetch_keeps_the_hosts_it_was_probing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def cancelled(urls: list[str], dead: set[str]) -> dict[str, Any]:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(freshness, "_fetch_all", cancelled)
+    args, out = _state(tmp_path, ["news.vendor.test"])
+    with pytest.raises(asyncio.CancelledError):
+        _run(tmp_path, _routes(), state_args=args)
+    _output(capsys)
+    # No request came back, so the newsroom host was never really probed.
+    assert _hosts(out) == ["news.vendor.test"]
 
 
 def test_an_early_failure_keeps_hosts_it_never_probed(
