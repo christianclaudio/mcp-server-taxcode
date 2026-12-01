@@ -529,28 +529,50 @@ async def run_check(
     previous_state: Path | None = None,
     state_out: Path | None = None,
 ) -> int:
-    """Run the check. ``state_out``, when given, always receives this run's dead hosts."""
+    """Run the check and, when ``state_out`` is given, save the hosts still unreachable.
+
+    A run that probes every URL saves only the hosts it could not reach. A run that stops
+    before then also keeps every previous host it never probed, so an early failure does not
+    erase outage history it did not get to re-check. When the previous state itself is
+    malformed nothing is written: the next run then falls back to an older saved state
+    instead of an empty one.
+    """
+    previous, state_problem = _load_state(previous_state)
     dead: set[str] = set()
+    probed: set[str] = set()
+    done: list[bool] = []
     try:
-        code = await _run_check(data_dir, watch_path, previous_state, dead)
+        code = await _run_check(data_dir, watch_path, previous, state_problem, dead, probed, done)
     finally:
-        if state_out is not None:
+        if state_out is not None and previous is not None:
+            kept = dead if done else dead | (previous - probed)
             try:
-                _write_state(state_out, dead)
+                _write_state(state_out, kept)
             except OSError as exc:
                 print(f"::error::freshness monitor failed: could not write state: {exc}")
                 code = 2
     return code
 
 
+async def _probe(urls: list[str], dead: set[str], probed: set[str]) -> dict[str, FetchResult]:
+    probed.update(_host(url) for url in urls)
+    return await _fetch_all(urls, dead)
+
+
 async def _run_check(
-    data_dir: Path, watch_path: Path, previous_state: Path | None, dead: set[str]
+    data_dir: Path,
+    watch_path: Path,
+    previous: set[str] | None,
+    state_problem: str | None,
+    dead: set[str],
+    probed: set[str],
+    done: list[bool],
 ) -> int:
+    """The check itself. ``done`` gets an entry once every URL has been probed."""
     watch, problem = _load_watch(watch_path)
     report = Report(lines=[])
     if watch is None:
         return _fail(report, problem or "malformed source_watch.json")
-    previous, state_problem = _load_state(previous_state)
     if previous is None:
         return _fail(report, state_problem or "malformed previous state")
     newest = _newest_federal_year(data_dir)
@@ -562,7 +584,7 @@ async def _run_check(
         report.lines.append(f"⚠️ unpinned: {row.manifest_id} {row.url}")
     pages = _watcher_pages(watch)
     labels = ("irs_newsroom_url", "hacienda_listing_url", "hacienda_listing_url")
-    fetched = await _fetch_all(pages, dead)
+    fetched = await _probe(pages, dead, probed)
     for label, url in zip(labels, pages, strict=True):
         result = fetched[url]
         if result.unreachable:
@@ -593,7 +615,8 @@ async def _run_check(
             return _fail(report, hacienda_problem)
     _calendar_backstop(newest, report)
     unique = list(dict.fromkeys(row.url for row in pinned))
-    bodies = await _fetch_all(unique, dead) if unique else {}
+    bodies = await _probe(unique, dead, probed) if unique else {}
+    done.append(True)
     if all(result.unreachable for result in [*fetched.values(), *bodies.values()]):
         for row in pinned:
             _warn_unreachable(report, row.manifest_id, row.url)
@@ -633,7 +656,10 @@ def main(argv: list[str] | None = None) -> int:
         "--state-out",
         type=Path,
         default=None,
-        help="write this run's unreachable hosts here as a JSON list",
+        help=(
+            "write this run's unreachable hosts here as a JSON list (an early failure "
+            "also keeps previous hosts it never probed)"
+        ),
     )
     args = parser.parse_args(argv)
     return asyncio.run(run_check(args.data_dir, args.watch, args.previous_state, args.state_out))

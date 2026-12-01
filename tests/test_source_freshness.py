@@ -627,7 +627,7 @@ def test_a_malformed_previous_state_fails_the_monitor(
     assert code == 2
     assert "malformed previous state" in text
     assert net.attempts == []
-    assert _hosts(out) == []
+    assert not out.exists()
 
 
 def test_a_missing_previous_state_is_empty(
@@ -668,7 +668,7 @@ def test_a_previous_state_that_is_not_utf8_fails_the_monitor(
     assert code == 2
     assert "malformed previous state" in text
     assert net.attempts == []
-    assert _hosts(out) == []
+    assert not out.exists()
 
 
 def test_a_previous_state_path_that_is_a_directory_fails_the_monitor(
@@ -682,7 +682,33 @@ def test_a_previous_state_path_that_is_a_directory_fails_the_monitor(
     assert code == 2
     assert "malformed previous state:" in text
     assert net.attempts == []
-    assert _hosts(out) == []
+    assert not out.exists()
+
+
+def test_an_early_failure_keeps_hosts_it_never_probed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, ["files.vendor.test", "news.vendor.test"])
+    routes = _routes()
+    routes["/newsroom/news-releases-for-current-month"] = [(500, b"down")]
+    code, _, net = _run(tmp_path, routes, state_args=args)
+    text = _output(capsys)
+    assert code == 2
+    assert "watcher page fetch failed" in text
+    assert FILES_IP not in [host for host, _ in net.attempts]
+    # The newsroom host answered, so it is cleared; the pinned host was never probed.
+    assert _hosts(out) == ["files.vendor.test"]
+
+
+def test_a_malformed_watch_file_keeps_the_previous_hosts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, ["files.vendor.test"])
+    code, _, net = _run(tmp_path, _routes(), watch_text="{", state_args=args)
+    _output(capsys)
+    assert code == 2
+    assert net.attempts == []
+    assert _hosts(out) == ["files.vendor.test"]
 
 
 def test_a_state_file_that_cannot_be_written_fails_the_monitor(
