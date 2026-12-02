@@ -739,13 +739,13 @@ def test_a_cancelled_fetch_clears_hosts_that_already_answered(
     real_get_once = freshness._get_once
     answered: list[str] = []
 
-    async def get_once(client: Any, url: str) -> Any:
+    async def get_once(client: Any, url: str, probed: set[str]) -> Any:
         if "news.vendor.test" in url:
             # Cancelled only after the Hacienda host has answered.
             while not answered:
                 await asyncio.sleep(0)
             raise asyncio.CancelledError
-        result = await real_get_once(client, url)
+        result = await real_get_once(client, url, probed)
         answered.append(url)
         return result
 
@@ -756,6 +756,23 @@ def test_a_cancelled_fetch_clears_hosts_that_already_answered(
     _output(capsys)
     # Hacienda answered before the cancel, so it is cleared; the newsroom never did.
     assert _hosts(out) == ["news.vendor.test"]
+
+
+def test_a_host_that_answered_a_5xx_is_probed_even_if_the_retry_wait_is_cancelled(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def cancelled_sleep(seconds: float) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(freshness, "_sleep", cancelled_sleep)
+    routes = _routes()
+    routes["/newsroom/news-releases-for-current-month"] = [(503, b"busy")]
+    args, out = _state(tmp_path, ["news.vendor.test"])
+    with pytest.raises(asyncio.CancelledError):
+        _run(tmp_path, routes, state_args=args)
+    _output(capsys)
+    # The newsroom answered with a 503 before the retry wait was cancelled, so it is cleared.
+    assert _hosts(out) == []
 
 
 def test_an_early_failure_keeps_hosts_it_never_probed(

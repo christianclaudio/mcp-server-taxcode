@@ -326,9 +326,11 @@ def _host(url: str) -> str:
     return urlparse(url).hostname or ""
 
 
-async def _get_once(client: httpx.AsyncClient, url: str) -> FetchResult:
+async def _get_once(client: httpx.AsyncClient, url: str, probed: set[str]) -> FetchResult:
     """GET ``url`` up to ``_ATTEMPTS`` times, waiting ``_BACKOFF_SECONDS`` between tries.
 
+    The host is added to ``probed`` as soon as any response arrives, before a 5xx retry
+    waits, so a run cancelled during that wait still counts the host as answered.
     A 5xx is retried and the last answer kept. A timeout or transport error on the last
     attempt makes the URL unreachable. An SSRF refusal is returned at once.
     """
@@ -347,6 +349,7 @@ async def _get_once(client: httpx.AsyncClient, url: str) -> FetchResult:
             continue
         except TemplateError as exc:
             return FetchResult(error=f"refused: {exc}")
+        probed.add(_host(url))
         if response.status_code >= 500 and attempt < _ATTEMPTS - 1:
             continue
         return FetchResult(status=response.status_code, body=response.content)
@@ -358,8 +361,9 @@ async def _fetch_all(urls: list[str], dead: set[str], probed: set[str]) -> dict[
 
     A host that ends up unreachable is added to ``dead``; its remaining URLs, in this
     call or a later one sharing ``dead``, are marked unreachable without a request. A host
-    is added to ``probed`` as soon as one of its requests returns, so a run cancelled
-    mid-fetch keeps the outage history of every host it never heard back from.
+    is added to ``probed`` as soon as it sends any response (even a 5xx that is then
+    retried) or one of its requests returns, so a run cancelled mid-fetch keeps the outage
+    history of every host it never heard back from.
     """
     global_sem = asyncio.Semaphore(_GLOBAL_CONCURRENCY)
     host_sems: dict[str, asyncio.Semaphore] = {}
@@ -371,7 +375,7 @@ async def _fetch_all(urls: list[str], dead: set[str], probed: set[str]) -> dict[
             if host in dead:
                 return url, FetchResult(error=f"skipped: {host} unreachable", unreachable=True)
             async with global_sem:
-                result = await _get_once(client, url)
+                result = await _get_once(client, url, probed)
             probed.add(host)
             if result.unreachable:
                 dead.add(host)
