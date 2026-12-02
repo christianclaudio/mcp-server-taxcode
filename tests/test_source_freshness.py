@@ -775,6 +775,21 @@ def test_a_host_that_answered_a_5xx_is_probed_even_if_the_retry_wait_is_cancelle
     assert _hosts(out) == []
 
 
+def test_a_host_with_no_response_is_kept_if_the_retry_wait_is_cancelled(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def cancelled_sleep(seconds: float) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(freshness, "_sleep", cancelled_sleep)
+    args, out = _state(tmp_path, ["news.vendor.test"])
+    with pytest.raises(asyncio.CancelledError):
+        _run(tmp_path, _routes(), fail={NEWS_IP}, state_args=args)
+    _output(capsys)
+    # The newsroom connection failed and the retry wait was cancelled, so it is kept.
+    assert _hosts(out) == ["news.vendor.test"]
+
+
 def test_an_early_failure_keeps_hosts_it_never_probed(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
