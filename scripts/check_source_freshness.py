@@ -5,10 +5,19 @@ IRS inflation revenue procedure or Hacienda publication is missing from the cata
 The OpenAPI drift script does not watch tax sources. This one does. It runs on the
 weekly ``drift-check`` job, not on pull requests.
 
-Exit 0 means fresh. Exit 1 means at least one ``❌`` line (a pinned file changed or
-disappeared, or a newer publication is missing from the catalog). Exit 2 means the
-monitor itself failed; that is printed as ``::error::`` and is not reported as a
-changed source. The last line is ``checked N, changed N, gone N, unpinned N, newer N``.
+Each request is tried up to three times (2 s, then 5 s apart). A host that still times
+out or drops the connection is unreachable: it is printed as ``⚠️ unreachable`` and its
+other URLs are skipped. ``--previous-state`` reads the hosts the last run could not
+reach and ``--state-out`` writes this run's (a JSON list of host names).
+
+Exit 0 means fresh (warnings allowed). Exit 1 means at least one ``❌`` line (a pinned
+file changed or disappeared, or a newer publication is missing from the catalog). Exit 2
+means the monitor itself failed, including every host unreachable, the same host
+unreachable in two runs in a row, or a state file that cannot be read or written; that
+is printed as ``::error::``. Its ``❌`` lines are dropped so it is not reported as a
+changed source, except after a repeated unreachable host, when every other row was still
+checked and a change stays visible. The summary line is
+``checked N, changed N, gone N, unpinned N, newer N, unreachable N``.
 """
 
 from __future__ import annotations
@@ -18,6 +27,7 @@ import asyncio
 import hashlib
 import json
 import re
+import stat
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -67,8 +77,12 @@ _HACIENDA_KIND = {
     "boletin-informativo-de-rentas-internas": "BI RI",
     "determinacion-administrativa": "DA",
 }
-_FETCH_TIMEOUT = 30.0
+_FETCH_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 _GLOBAL_CONCURRENCY = 4
+_ATTEMPTS = 3
+_BACKOFF_SECONDS = (2.0, 5.0)
+# The wait between attempts. Tests replace this so retries do not sleep.
+_sleep = asyncio.sleep
 
 
 def _today() -> date:
@@ -98,6 +112,7 @@ class FetchResult:
     status: int | None = None
     body: bytes = b""
     error: str | None = None
+    unreachable: bool = False
 
 
 @dataclass
@@ -108,19 +123,24 @@ class Report:
     gone: int = 0
     unpinned: int = 0
     newer: int = 0
+    unreachable: int = 0
     failed: str | None = None
 
     def summary(self) -> str:
         return (
             f"checked {self.checked}, changed {self.changed}, gone {self.gone}, "
-            f"unpinned {self.unpinned}, newer {self.newer}"
+            f"unpinned {self.unpinned}, newer {self.newer}, unreachable {self.unreachable}"
         )
 
 
-def _fail(report: Report, reason: str) -> int:
-    """Exit 2. ``❌`` lines are dropped so a monitor failure is not a changed source."""
+def _fail(report: Report, reason: str, *, keep_changes: bool = False) -> int:
+    """Exit 2. ``❌`` lines are dropped so a monitor failure is not a changed source.
+
+    ``keep_changes`` keeps them when every row was checked and only the run's
+    reachability failed, so a changed source is not hidden behind the failure.
+    """
     print(f"::error::freshness monitor failed: {reason}")
-    kept = [line for line in report.lines if not line.startswith("❌")]
+    kept = [line for line in report.lines if keep_changes or not line.startswith("❌")]
     for line in kept:
         print(line)
     print(report.summary())
@@ -302,42 +322,64 @@ def _hacienda_link(href: str) -> tuple[str, str, tuple[int, int]] | None:
     return doc_number, f"https://hacienda.pr.gov/publicaciones/{slug}", (int(year_s), int(number_s))
 
 
-async def _get_once(client: httpx.AsyncClient, url: str) -> FetchResult:
+def _host(url: str) -> str:
+    return urlparse(url).hostname or ""
+
+
+async def _get_once(client: httpx.AsyncClient, url: str, probed: set[str]) -> FetchResult:
+    """GET ``url`` up to ``_ATTEMPTS`` times, waiting ``_BACKOFF_SECONDS`` between tries.
+
+    The host is added to ``probed`` as soon as any response arrives, before a 5xx retry
+    waits, so a run cancelled during that wait still counts the host as answered.
+    A 5xx is retried and the last answer kept. A timeout or transport error on the last
+    attempt makes the URL unreachable. An SSRF refusal is returned at once.
+    """
     try:
         safe = validate_outbound_url(url)
     except SSRFValidationError as exc:
         return FetchResult(error=f"refused: {exc}")
-    last_error: str | None = None
-    response: httpx.Response | None = None
-    for attempt in range(2):
+    last_error = "connection failed"
+    for attempt in range(_ATTEMPTS):
+        if attempt:
+            await _sleep(_BACKOFF_SECONDS[attempt - 1])
         try:
             response = await client.get(safe)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             last_error = f"connection failed: {exc}"
-            if attempt == 0:
-                continue
-            return FetchResult(error=last_error)
+            continue
         except TemplateError as exc:
             return FetchResult(error=f"refused: {exc}")
-        if response.status_code >= 500 and attempt == 0:
+        probed.add(_host(url))
+        if response.status_code >= 500 and attempt < _ATTEMPTS - 1:
             continue
         return FetchResult(status=response.status_code, body=response.content)
-    if response is None:
-        return FetchResult(error=last_error or "connection failed")
-    return FetchResult(status=response.status_code, body=response.content)
+    return FetchResult(error=last_error, unreachable=True)
 
 
-async def _fetch_all(urls: list[str]) -> dict[str, FetchResult]:
-    """GET each URL once. At most four at a time, and one at a time per host."""
+async def _fetch_all(urls: list[str], dead: set[str], probed: set[str]) -> dict[str, FetchResult]:
+    """GET each URL. At most four at a time, and one at a time per host.
+
+    A host that ends up unreachable is added to ``dead``; its remaining URLs, in this
+    call or a later one sharing ``dead``, are marked unreachable without a request. A host
+    is added to ``probed`` as soon as it sends any response (even a 5xx that is then
+    retried) or one of its requests returns, so a run cancelled mid-fetch keeps the outage
+    history of every host it never heard back from.
+    """
     global_sem = asyncio.Semaphore(_GLOBAL_CONCURRENCY)
     host_sems: dict[str, asyncio.Semaphore] = {}
 
     async def one(client: httpx.AsyncClient, url: str) -> tuple[str, FetchResult]:
-        host = urlparse(url).hostname or ""
+        host = _host(url)
         host_sem = host_sems.setdefault(host, asyncio.Semaphore(1))
         async with host_sem:
+            if host in dead:
+                return url, FetchResult(error=f"skipped: {host} unreachable", unreachable=True)
             async with global_sem:
-                return url, await _get_once(client, url)
+                result = await _get_once(client, url, probed)
+            probed.add(host)
+            if result.unreachable:
+                dead.add(host)
+            return url, result
 
     async with httpx.AsyncClient(
         transport=SSRFSafeAsyncTransport(verify=True),
@@ -448,6 +490,44 @@ def _calendar_backstop(newest: int, report: Report) -> None:
         )
 
 
+def _warn_unreachable(report: Report, label: str, url: str) -> None:
+    report.unreachable += 1
+    report.lines.append(f"⚠️ unreachable: {label} {url} ({_host(url)})")
+
+
+def _load_state(path: Path | None) -> tuple[set[str] | None, str | None]:
+    """Hosts the previous run could not reach. A missing file means none.
+
+    Only a missing file reads as empty. Anything else that is not a readable regular file
+    is malformed: treating it as missing would silently erase the outage history. The
+    path is checked before it is opened, so a named pipe cannot block the run.
+    """
+    if path is None:
+        return set(), None
+    try:
+        mode = path.stat().st_mode
+    except FileNotFoundError:
+        return set(), None
+    except OSError as exc:
+        return None, f"malformed previous state: {exc}"
+    if not stat.S_ISREG(mode):
+        return None, f"malformed previous state: not a regular file: {path}"
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        # OSError covers an unreadable file; ValueError covers bad JSON and bytes that
+        # are not UTF-8.
+        return None, f"malformed previous state: {exc}"
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        return None, "malformed previous state: must be a JSON list of host names"
+    return set(raw), None
+
+
+def _write_state(path: Path, hosts: set[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(sorted(hosts)) + "\n", encoding="utf-8")
+
+
 def _watcher_pages(watch: Mapping[str, Any]) -> list[str]:
     listing = str(watch["hacienda_listing_url"])
     joiner = "&" if "?" in listing else "?"
@@ -458,11 +538,52 @@ def _watcher_pages(watch: Mapping[str, Any]) -> list[str]:
     ]
 
 
-async def run_check(data_dir: Path, watch_path: Path) -> int:
+async def run_check(
+    data_dir: Path,
+    watch_path: Path,
+    previous_state: Path | None = None,
+    state_out: Path | None = None,
+) -> int:
+    """Run the check and, when ``state_out`` is given, save the hosts still unreachable.
+
+    A run that probes every URL saves only the hosts it could not reach. A run that stops
+    before then also keeps every previous host it never probed, so an early failure does not
+    erase outage history it did not get to re-check. A malformed previous state has
+    nothing valid to carry over, so only this run's unreachable hosts are written.
+    """
+    previous, state_problem = _load_state(previous_state)
+    dead: set[str] = set()
+    probed: set[str] = set()
+    done: list[bool] = []
+    try:
+        code = await _run_check(data_dir, watch_path, previous, state_problem, dead, probed, done)
+    finally:
+        if state_out is not None:
+            kept = dead if done or previous is None else dead | (previous - probed)
+            try:
+                _write_state(state_out, kept)
+            except OSError as exc:
+                print(f"::error::freshness monitor failed: could not write state: {exc}")
+                code = 2
+    return code
+
+
+async def _run_check(
+    data_dir: Path,
+    watch_path: Path,
+    previous: set[str] | None,
+    state_problem: str | None,
+    dead: set[str],
+    probed: set[str],
+    done: list[bool],
+) -> int:
+    """The check itself. ``done`` gets an entry once every URL has been probed."""
     watch, problem = _load_watch(watch_path)
     report = Report(lines=[])
     if watch is None:
         return _fail(report, problem or "malformed source_watch.json")
+    if previous is None:
+        return _fail(report, state_problem or "malformed previous state")
     newest = _newest_federal_year(data_dir)
     if newest is None:
         return _fail(report, "federal standard deduction table is missing")
@@ -471,44 +592,59 @@ async def run_check(data_dir: Path, watch_path: Path) -> int:
         report.unpinned += 1
         report.lines.append(f"⚠️ unpinned: {row.manifest_id} {row.url}")
     pages = _watcher_pages(watch)
-    fetched = await _fetch_all(pages)
-    for url in pages:
+    labels = ("irs_newsroom_url", "hacienda_listing_url", "hacienda_listing_url")
+    fetched = await _fetch_all(pages, dead, probed)
+    for label, url in zip(labels, pages, strict=True):
         result = fetched[url]
+        if result.unreachable:
+            _warn_unreachable(report, label, url)
+            continue
         if result.error is not None or result.status != 200:
             detail = result.error or f"HTTP {result.status}"
             return _fail(report, f"watcher page fetch failed: {url} ({detail})")
         if _is_not_found_page(result.body):
             return _fail(report, f"watcher page canonical is {_NOT_FOUND_PATH}: {url}")
-    irs_problem = _check_irs(fetched[pages[0]].body, newest, report)
-    if irs_problem:
-        return _fail(report, irs_problem)
-    since_text = str(watch["hacienda_since"])
-    since = tuple(int(part) for part in since_text.split("-"))
-    excluded = _seen_numbers(list(watch["hacienda_seen"]))
-    known = _known_hacienda_numbers(data_dir)
-    hacienda_problem = _check_hacienda(
-        [fetched[pages[1]].body, fetched[pages[2]].body],
-        (since[0], since[1]),
-        known,
-        excluded,
-        report,
-    )
-    if hacienda_problem:
-        return _fail(report, hacienda_problem)
+    if not fetched[pages[0]].unreachable:
+        irs_problem = _check_irs(fetched[pages[0]].body, newest, report)
+        if irs_problem:
+            return _fail(report, irs_problem)
+    if not (fetched[pages[1]].unreachable or fetched[pages[2]].unreachable):
+        since_text = str(watch["hacienda_since"])
+        since = tuple(int(part) for part in since_text.split("-"))
+        excluded = _seen_numbers(list(watch["hacienda_seen"]))
+        known = _known_hacienda_numbers(data_dir)
+        hacienda_problem = _check_hacienda(
+            [fetched[pages[1]].body, fetched[pages[2]].body],
+            (since[0], since[1]),
+            known,
+            excluded,
+            report,
+        )
+        if hacienda_problem:
+            return _fail(report, hacienda_problem)
     _calendar_backstop(newest, report)
     unique = list(dict.fromkeys(row.url for row in pinned))
-    bodies = await _fetch_all(unique) if unique else {}
-    connection_failures = [
-        url for url, result in bodies.items() if result.error is not None and result.status is None
-    ]
-    if unique and len(connection_failures) == len(unique):
+    bodies = await _fetch_all(unique, dead, probed) if unique else {}
+    done.append(True)
+    if all(result.unreachable for result in [*fetched.values(), *bodies.values()]):
+        for row in pinned:
+            _warn_unreachable(report, row.manifest_id, row.url)
         return _fail(report, "every request failed at the connection level")
-    if connection_failures:
-        return _fail(report, f"connection failed: {connection_failures[0]}")
+    for url, result in bodies.items():
+        if result.error is not None and not result.unreachable:
+            return _fail(report, f"request failed: {url} ({result.error})")
     for row in pinned:
-        _classify_pinned(row, bodies[row.url], report)
+        result = bodies[row.url]
+        if result.unreachable:
+            _warn_unreachable(report, row.manifest_id, row.url)
+            continue
+        _classify_pinned(row, result, report)
         if report.failed:
             return _fail(report, report.failed)
+    repeated = sorted(dead & previous)
+    if repeated:
+        reason = f"unreachable in consecutive runs: {', '.join(repeated)}"
+        return _fail(report, reason, keep_changes=True)
     for line in report.lines:
         print(line)
     print(report.summary())
@@ -519,8 +655,23 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA)
     parser.add_argument("--watch", type=Path, default=DEFAULT_WATCH)
+    parser.add_argument(
+        "--previous-state",
+        type=Path,
+        default=None,
+        help="JSON list of hosts the previous run could not reach (missing file: none)",
+    )
+    parser.add_argument(
+        "--state-out",
+        type=Path,
+        default=None,
+        help=(
+            "write this run's unreachable hosts here as a JSON list (an early failure "
+            "also keeps previous hosts it never probed)"
+        ),
+    )
     args = parser.parse_args(argv)
-    return asyncio.run(run_check(args.data_dir, args.watch))
+    return asyncio.run(run_check(args.data_dir, args.watch, args.previous_state, args.state_out))
 
 
 if __name__ == "__main__":
