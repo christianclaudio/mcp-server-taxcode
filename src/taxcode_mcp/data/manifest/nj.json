@@ -44,7 +44,7 @@
     {
       "kind": "rate_table",
       "id": "nj-rates",
-      "url": "https://www.nj.gov/treasury/taxation/pdf/current/1040i.pdf",
+      "url": "https://www.nj.gov/treasury/taxation/pdf/other_forms/tgi-ee/2025/1040i.pdf",
       "edition": "not_recorded",
       "official": true,
       "licence": "not_recorded",
@@ -75,7 +75,7 @@
               "quote": "Table B covers married filing jointly, head of household, and qualifying surviving spouse."
             }
           },
-          "url": "https://www.nj.gov/treasury/taxation/pdf/current/1040i.pdf",
+          "url": "https://www.nj.gov/treasury/taxation/pdf/other_forms/tgi-ee/2025/1040i.pdf",
           "official": true,
           "retrieved": "2026-11-11",
           "content_sha256": "fe7977419b70d0c3dcc392c328adc5f58f3b99937e0d2f79aecf6ac368872c31"
