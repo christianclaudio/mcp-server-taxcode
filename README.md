@@ -83,6 +83,7 @@ Stdio is the default and needs no token. The HTTP transports follow the MCP guid
 * On any other host (`0.0.0.0`, `::`, a LAN address), the server refuses to start unless `TAXCODE_MCP_AUTH_TOKEN` is set, or `TAXCODE_MCP_ALLOW_UNAUTHENTICATED_BIND=1` accepts an unauthenticated bind (logged as a warning), for example behind a gateway that authenticates for you.
 * With a token set, every HTTP request needs `Authorization: Bearer <token>`; a missing or wrong token gets HTTP 401.
 * In the default (stateful) HTTP mode, a session idle for 30 minutes expires: its next request gets HTTP 404 and the client must start a new session. Change this with FastMCP's `session_idle_timeout` (on `http_app()`) or `FASTMCP_HTTP_SESSION_IDLE_TIMEOUT` (seconds, or `none` to never expire); see the [FastMCP 4.1.0 release](https://github.com/PrefectHQ/fastmcp/releases/tag/v4.1.0) and [#5229](https://github.com/PrefectHQ/fastmcp/pull/5229).
+* Streamable HTTP rejects a request body larger than 4 MiB (`MAX_REQUEST_BODY_SIZE` in `server.py`, in bytes) with HTTP 413 before any tool runs; `http_app(max_request_body_size=...)` overrides it per app. The cap applies to `streamable-http` only: the legacy `sse` transport keeps the MCP SDK's own fixed 4 MiB limit. Needs FastMCP 4.2.7 or later.
 
 ```bash
 # Local HTTP, loopback only
