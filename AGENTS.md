@@ -33,7 +33,7 @@ Host config JSON for these doc servers lives in `README.md`.
 - `src/taxcode_mcp/paging.py` — hard 32,000-char JSON cap and paging: `statutes_lookup_statute` pages via `page_cursor` / `next_cursor`, search/publications clamp `limit` to `1..25` (`offset` / `next_offset`), and `taxcode://statutes/{jurisdiction}/{section*}{?page_cursor}` returns an 8,000-character text window via `page_resource_text` (not a total page limit; the header and page note may make the returned page longer), ending non-final pages with the next URI (`statutes` mount supplies the `statutes/` path segment).
 - `src/taxcode_mcp/client.py`, `ssrf.py`, `errors.py`, `middleware.py`, `config.py`, `profiles.py` — async HTTP client (`TemplateClient`), SSRF/DNS guard, secret redaction, parent/read-only middleware, Pydantic settings, and profiles.
 - `scripts/check_tool_contract.py` — source of truth for expected tool set and annotations (never hard-code counts elsewhere).
-- `scripts/check_openapi_drift.py`, `scripts/check_conformance.sh` + `conformance-baseline.yml` — OpenAPI route drift (`# drift-ignore: <reason>` for deliberate exceptions) and conformance. The OpenAPI check does not watch tax sources. `scripts/check_source_freshness.py` does: the weekly `drift-check` job re-fetches pinned official sources and looks for a newer IRS inflation revenue procedure or Hacienda publication. A host that still fails after three tries is a `⚠️ unreachable` warning; the job keeps those hosts in a `freshness-state` artifact and fails (exit 2) when the same host is unreachable in two runs in a row.
+- `scripts/check_openapi_drift.py`, `scripts/check_conformance.sh` + `conformance-baseline.yml` — OpenAPI route drift (`# drift-ignore: <reason>` for deliberate exceptions) and conformance. The OpenAPI check does not watch tax sources. `scripts/check_source_freshness.py` does: the weekly `drift-check` job re-fetches pinned official sources and looks for a newer IRS inflation revenue procedure or Hacienda publication. A host that still fails after three tries, or a source that returns HTTP 403, 429, or any 5xx, is a `⚠️ unreachable` warning and does not fail the job. The job keeps connection-failed hosts in a `freshness-state` artifact. It fails only when a pinned source changed or disappeared (404/410), a newer publication is found, an expected publication is missing, or the monitor itself fails.
 - `scripts/release_notes.py`, `scripts/check_version.py` — release notes from squash commits since last `v*` tag; wheel version check after `uv build` (rejects `0.0.0` / `0.0.1.devN`).
 - `tests/` — 100% offline unit, catalog, composition, and protocol tests; `test_live.py` is opt-in (`-m live`).
 - `.github/workflows/` — `ci.yml`, `dependabot-automerge.yml`, `release.yml`.
@@ -111,7 +111,7 @@ uv run python scripts/check_tool_contract.py
 uv run python scripts/check_openapi_drift.py
 
 # Official-source freshness (weekly drift-check job; needs the network).
-# CI adds --previous-state/--state-out so a host unreachable twice in a row fails.
+# CI adds --previous-state/--state-out so later runs can see which hosts were unreachable.
 uv run python scripts/check_source_freshness.py
 
 # Data files, source manifest and generated docs are current

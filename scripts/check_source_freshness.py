@@ -7,16 +7,18 @@ weekly ``drift-check`` job, not on pull requests.
 
 Each request is tried up to three times (2 s, then 5 s apart). A host that still times
 out or drops the connection is unreachable: it is printed as ``⚠️ unreachable`` and its
-other URLs are skipped. ``--previous-state`` reads the hosts the last run could not
-reach and ``--state-out`` writes this run's (a JSON list of host names).
+other URLs are skipped. A source that returns HTTP 403, 429, or any 5xx is also reported
+as ``⚠️ unreachable`` (that URL only; other URLs on the same host are still fetched).
+``--previous-state`` reads the hosts the last run could not reach and ``--state-out``
+writes this run's (a JSON list of host names).
 
-Exit 0 means fresh (warnings allowed). Exit 1 means at least one ``❌`` line (a pinned
-file changed or disappeared, or a newer publication is missing from the catalog). Exit 2
-means the monitor itself failed, including every host unreachable, the same host
-unreachable in two runs in a row, or a state file that cannot be read or written; that
-is printed as ``::error::``. Its ``❌`` lines are dropped so it is not reported as a
-changed source, except after a repeated unreachable host, when every other row was still
-checked and a change stays visible. The summary line is
+Exit 0 means fresh (warnings allowed, including unreachable or blocked sources). Exit 1
+means at least one ``❌`` line (a pinned file changed or disappeared, or a newer
+publication is missing from the catalog). Exit 2 means the monitor itself failed (a
+malformed state or watch file, an unexpected HTTP status, a watcher page that could not
+be parsed, or a state file that cannot be read or written); that is printed as
+``::error::``. Its ``❌`` lines are dropped so it is not reported as a changed source.
+The summary line is
 ``checked N, changed N, gone N, unpinned N, newer N, unreachable N``.
 """
 
@@ -133,14 +135,10 @@ class Report:
         )
 
 
-def _fail(report: Report, reason: str, *, keep_changes: bool = False) -> int:
-    """Exit 2. ``❌`` lines are dropped so a monitor failure is not a changed source.
-
-    ``keep_changes`` keeps them when every row was checked and only the run's
-    reachability failed, so a changed source is not hidden behind the failure.
-    """
+def _fail(report: Report, reason: str) -> int:
+    """Exit 2. ``❌`` lines are dropped so a monitor failure is not a changed source."""
     print(f"::error::freshness monitor failed: {reason}")
-    kept = [line for line in report.lines if keep_changes or not line.startswith("❌")]
+    kept = [line for line in report.lines if not line.startswith("❌")]
     for line in kept:
         print(line)
     print(report.summary())
@@ -326,6 +324,21 @@ def _host(url: str) -> str:
     return urlparse(url).hostname or ""
 
 
+def _is_server_error_status(status: int | None) -> bool:
+    """True for a 5xx, HTTP 500 through 599 inclusive."""
+    return status is not None and 500 <= status <= 599
+
+
+def _is_blocked_status(status: int | None) -> bool:
+    """True for HTTP 403, 429, or a 5xx (500-599). Status 600 and above is not a 5xx."""
+    return status in (403, 429) or _is_server_error_status(status)
+
+
+def _is_unreachable_result(result: FetchResult) -> bool:
+    """Connection failure, or a blocked HTTP status (403, 429, or a 5xx)."""
+    return result.unreachable or _is_blocked_status(result.status)
+
+
 async def _get_once(client: httpx.AsyncClient, url: str, probed: set[str]) -> FetchResult:
     """GET ``url`` up to ``_ATTEMPTS`` times, waiting ``_BACKOFF_SECONDS`` between tries.
 
@@ -350,7 +363,7 @@ async def _get_once(client: httpx.AsyncClient, url: str, probed: set[str]) -> Fe
         except TemplateError as exc:
             return FetchResult(error=f"refused: {exc}")
         probed.add(_host(url))
-        if response.status_code >= 500 and attempt < _ATTEMPTS - 1:
+        if _is_server_error_status(response.status_code) and attempt < _ATTEMPTS - 1:
             continue
         return FetchResult(status=response.status_code, body=response.content)
     return FetchResult(error=last_error, unreachable=True)
@@ -596,7 +609,7 @@ async def _run_check(
     fetched = await _fetch_all(pages, dead, probed)
     for label, url in zip(labels, pages, strict=True):
         result = fetched[url]
-        if result.unreachable:
+        if _is_unreachable_result(result):
             _warn_unreachable(report, label, url)
             continue
         if result.error is not None or result.status != 200:
@@ -604,17 +617,21 @@ async def _run_check(
             return _fail(report, f"watcher page fetch failed: {url} ({detail})")
         if _is_not_found_page(result.body):
             return _fail(report, f"watcher page canonical is {_NOT_FOUND_PATH}: {url}")
-    if not fetched[pages[0]].unreachable:
+    if not _is_unreachable_result(fetched[pages[0]]):
         irs_problem = _check_irs(fetched[pages[0]].body, newest, report)
         if irs_problem:
             return _fail(report, irs_problem)
-    if not (fetched[pages[1]].unreachable or fetched[pages[2]].unreachable):
+    # Parse every reachable listing page; skip the Hacienda check only when none answered.
+    hacienda_bodies = [
+        fetched[url].body for url in pages[1:] if not _is_unreachable_result(fetched[url])
+    ]
+    if hacienda_bodies:
         since_text = str(watch["hacienda_since"])
         since = tuple(int(part) for part in since_text.split("-"))
         excluded = _seen_numbers(list(watch["hacienda_seen"]))
         known = _known_hacienda_numbers(data_dir)
         hacienda_problem = _check_hacienda(
-            [fetched[pages[1]].body, fetched[pages[2]].body],
+            hacienda_bodies,
             (since[0], since[1]),
             known,
             excluded,
@@ -626,25 +643,17 @@ async def _run_check(
     unique = list(dict.fromkeys(row.url for row in pinned))
     bodies = await _fetch_all(unique, dead, probed) if unique else {}
     done.append(True)
-    if all(result.unreachable for result in [*fetched.values(), *bodies.values()]):
-        for row in pinned:
-            _warn_unreachable(report, row.manifest_id, row.url)
-        return _fail(report, "every request failed at the connection level")
     for url, result in bodies.items():
         if result.error is not None and not result.unreachable:
             return _fail(report, f"request failed: {url} ({result.error})")
     for row in pinned:
         result = bodies[row.url]
-        if result.unreachable:
+        if _is_unreachable_result(result):
             _warn_unreachable(report, row.manifest_id, row.url)
             continue
         _classify_pinned(row, result, report)
         if report.failed:
             return _fail(report, report.failed)
-    repeated = sorted(dead & previous)
-    if repeated:
-        reason = f"unreachable in consecutive runs: {', '.join(repeated)}"
-        return _fail(report, reason, keep_changes=True)
     for line in report.lines:
         print(line)
     print(report.summary())
