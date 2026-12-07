@@ -382,6 +382,31 @@ def test_unknown_hacienda_bulletin_is_newer(
     ) in text
 
 
+@pytest.mark.parametrize(
+    ("blocked_path", "ok_path"),
+    [
+        ("/publicaciones-oficiales?page=0", "/publicaciones-oficiales?page=1"),
+        ("/publicaciones-oficiales?page=1", "/publicaciones-oficiales?page=0"),
+    ],
+)
+def test_a_blocked_hacienda_page_does_not_hide_a_new_publication(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], blocked_path: str, ok_path: str
+) -> None:
+    slug = "boletin-informativo-de-rentas-internas-num-26-07-bi-ri-26-07"
+    routes = _routes()
+    routes[blocked_path] = [(403, b"blocked")]
+    routes[ok_path] = [(200, _listing(slug))]
+    code, _, _net = _run(tmp_path, routes)
+    text = _output(capsys)
+    assert code == 1
+    assert (
+        f"❌ Newer publication: Hacienda BI RI 26-07 (https://hacienda.pr.gov/publicaciones/{slug})"
+    ) in text
+    blocked_url = f"{LIST_URL}?{blocked_path.split('?', 1)[1]}"
+    assert f"⚠️ unreachable: hacienda_listing_url {blocked_url} (hacienda.vendor.test)" in text
+    assert "::error::" not in text
+
+
 def test_known_hacienda_doc_number_is_fresh(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -486,8 +511,7 @@ def test_a_5xx_on_every_attempt_is_unreachable(
     assert code == 0
     assert net.hits["/sample.pdf"] == 3
     assert (
-        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)"
-        in text
+        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)" in text
     )
     assert text.splitlines()[-1] == (
         "checked 0, changed 0, gone 0, unpinned 0, newer 0, unreachable 1"
@@ -505,14 +529,26 @@ def test_http_403_or_429_is_unreachable(
     assert net.hits["/sample.pdf"] == 1
     assert waits == []
     assert (
-        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)"
-        in text
+        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)" in text
     )
     assert text.splitlines()[-1] == (
         "checked 0, changed 0, gone 0, unpinned 0, newer 0, unreachable 1"
     )
     assert "::error::" not in text
     assert "❌" not in text
+
+
+@pytest.mark.parametrize("status", [301, 401, 451, 600])
+def test_unexpected_http_status_fails_the_monitor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], status: int, waits: list[float]
+) -> None:
+    code, _, net = _run(tmp_path, _routes(pdf=[(status, b"nope")]))
+    text = _output(capsys)
+    assert code == 2
+    assert f"::error::freshness monitor failed: unexpected HTTP {status} for {PDF_URL}" in text
+    assert net.hits["/sample.pdf"] == 1
+    assert waits == []
+    assert "⚠️ unreachable" not in text
 
 
 def test_a_blocked_url_does_not_skip_other_urls_on_the_same_host(
@@ -600,8 +636,7 @@ def test_the_same_host_unreachable_twice_in_a_row_still_warns(
     assert code == 0
     assert "::error::" not in text
     assert (
-        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)"
-        in text
+        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)" in text
     )
     assert _hosts(out) == ["files.vendor.test"]
 

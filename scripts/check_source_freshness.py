@@ -324,13 +324,18 @@ def _host(url: str) -> str:
     return urlparse(url).hostname or ""
 
 
+def _is_server_error_status(status: int | None) -> bool:
+    """True for a 5xx, HTTP 500 through 599 inclusive."""
+    return status is not None and 500 <= status <= 599
+
+
 def _is_blocked_status(status: int | None) -> bool:
-    """True for HTTP 403, 429, or any 5xx: the source is blocked or the origin is down."""
-    return status in (403, 429) or (status is not None and status >= 500)
+    """True for HTTP 403, 429, or a 5xx (500-599). Status 600 and above is not a 5xx."""
+    return status in (403, 429) or _is_server_error_status(status)
 
 
 def _is_unreachable_result(result: FetchResult) -> bool:
-    """Connection failure, or a blocked HTTP status (403, 429, or any 5xx)."""
+    """Connection failure, or a blocked HTTP status (403, 429, or a 5xx)."""
     return result.unreachable or _is_blocked_status(result.status)
 
 
@@ -358,7 +363,7 @@ async def _get_once(client: httpx.AsyncClient, url: str, probed: set[str]) -> Fe
         except TemplateError as exc:
             return FetchResult(error=f"refused: {exc}")
         probed.add(_host(url))
-        if response.status_code >= 500 and attempt < _ATTEMPTS - 1:
+        if _is_server_error_status(response.status_code) and attempt < _ATTEMPTS - 1:
             continue
         return FetchResult(status=response.status_code, body=response.content)
     return FetchResult(error=last_error, unreachable=True)
@@ -616,15 +621,17 @@ async def _run_check(
         irs_problem = _check_irs(fetched[pages[0]].body, newest, report)
         if irs_problem:
             return _fail(report, irs_problem)
-    if not (
-        _is_unreachable_result(fetched[pages[1]]) or _is_unreachable_result(fetched[pages[2]])
-    ):
+    # Parse every reachable listing page; skip the Hacienda check only when none answered.
+    hacienda_bodies = [
+        fetched[url].body for url in pages[1:] if not _is_unreachable_result(fetched[url])
+    ]
+    if hacienda_bodies:
         since_text = str(watch["hacienda_since"])
         since = tuple(int(part) for part in since_text.split("-"))
         excluded = _seen_numbers(list(watch["hacienda_seen"]))
         known = _known_hacienda_numbers(data_dir)
         hacienda_problem = _check_hacienda(
-            [fetched[pages[1]].body, fetched[pages[2]].body],
+            hacienda_bodies,
             (since[0], since[1]),
             known,
             excluded,
