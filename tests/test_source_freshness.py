@@ -263,6 +263,17 @@ def test_pdf_404_is_gone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
     text = _output(capsys)
     assert code == 1
     assert "❌ Source gone: us-sample https://files.vendor.test/sample.pdf (404)" in text
+    assert "⚠️ unreachable" not in text
+    assert text.splitlines()[-1].endswith("unreachable 0")
+
+
+def test_pdf_410_is_gone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code, _, _net = _run(tmp_path, _routes(pdf=[(410, b"gone")]))
+    text = _output(capsys)
+    assert code == 1
+    assert "❌ Source gone: us-sample https://files.vendor.test/sample.pdf (410)" in text
+    assert "⚠️ unreachable" not in text
+    assert text.splitlines()[-1].endswith("unreachable 0")
 
 
 def test_not_found_canonical_is_gone(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -430,14 +441,14 @@ def test_zero_slugs_fail_the_monitor(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert "zero matching slugs" in text
 
 
-def test_every_connection_error_fails_the_monitor(
+def test_every_connection_error_is_unreachable(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, _, _net = _run(tmp_path, _routes(), fail=set(HOST_IPS.values()))
     text = _output(capsys)
-    assert code == 2
-    assert "::error::freshness monitor failed: every request failed" in text
-    assert "❌ Source changed" not in text
+    assert code == 0
+    assert "::error::" not in text
+    assert "❌" not in text
     assert f"⚠️ unreachable: irs_newsroom_url {NEWS_URL} (news.vendor.test)" in text
     assert "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf" in text
     assert text.splitlines()[-1].endswith("unreachable 4")
@@ -467,14 +478,68 @@ def test_a_5xx_is_retried(
     assert "❌" not in _output(capsys)
 
 
-def test_a_5xx_on_every_attempt_fails_the_monitor(
+def test_a_5xx_on_every_attempt_is_unreachable(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     code, _, net = _run(tmp_path, _routes(pdf=[(503, b"busy")]))
     text = _output(capsys)
-    assert code == 2
+    assert code == 0
     assert net.hits["/sample.pdf"] == 3
-    assert "unreachable" not in text.splitlines()[0]
+    assert (
+        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)"
+        in text
+    )
+    assert text.splitlines()[-1] == (
+        "checked 0, changed 0, gone 0, unpinned 0, newer 0, unreachable 1"
+    )
+    assert "::error::" not in text
+
+
+@pytest.mark.parametrize("status", [403, 429])
+def test_http_403_or_429_is_unreachable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], status: int, waits: list[float]
+) -> None:
+    code, _, net = _run(tmp_path, _routes(pdf=[(status, b"blocked")]))
+    text = _output(capsys)
+    assert code == 0
+    assert net.hits["/sample.pdf"] == 1
+    assert waits == []
+    assert (
+        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)"
+        in text
+    )
+    assert text.splitlines()[-1] == (
+        "checked 0, changed 0, gone 0, unpinned 0, newer 0, unreachable 1"
+    )
+    assert "::error::" not in text
+    assert "❌" not in text
+
+
+def test_a_blocked_url_does_not_skip_other_urls_on_the_same_host(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    extra = [
+        {
+            "kind": "publication",
+            "id": "us-second",
+            "url": SECOND_URL,
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-18",
+        }
+    ]
+    routes = _routes(pdf=[(403, b"blocked")])
+    routes["/second.pdf"] = [(200, PDF_BODY)]
+    code, _, net = _run(tmp_path, routes, extra_entries=extra)
+    text = _output(capsys)
+    assert code == 0
+    assert net.hits["/sample.pdf"] == 1
+    assert net.hits["/second.pdf"] == 1
+    assert "⚠️ unreachable: us-sample" in text
+    assert "⚠️ unreachable: us-second" not in text
+    assert text.splitlines()[-1] == (
+        "checked 1, changed 0, gone 0, unpinned 0, newer 0, unreachable 1"
+    )
+    assert "::error::" not in text
 
 
 class FlakyNetwork(RoutedNetwork):
@@ -526,15 +591,16 @@ def test_one_unreachable_host_warns_and_is_saved(
     assert waits == [2.0, 5.0]
 
 
-def test_the_same_host_unreachable_twice_in_a_row_fails(
+def test_the_same_host_unreachable_twice_in_a_row_still_warns(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     args, out = _state(tmp_path, ["files.vendor.test"])
     code, _, _net = _run(tmp_path, _routes(), fail={FILES_IP}, state_args=args)
     text = _output(capsys)
-    assert code == 2
+    assert code == 0
+    assert "::error::" not in text
     assert (
-        "::error::freshness monitor failed: unreachable in consecutive runs: files.vendor.test"
+        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)"
         in text
     )
     assert _hosts(out) == ["files.vendor.test"]
@@ -650,8 +716,10 @@ def test_a_repeated_unreachable_host_keeps_a_change_visible(
     routes = _routes(news=_newsroom(2028))
     code, _, _net = _run(tmp_path, routes, fail={FILES_IP}, state_args=args)
     text = _output(capsys)
-    assert code == 2
-    assert "unreachable in consecutive runs: files.vendor.test" in text
+    assert code == 1
+    assert "::error::" not in text
+    assert "unreachable in consecutive runs" not in text
+    assert "⚠️ unreachable: us-sample" in text
     assert "❌ Newer publication: IRS inflation adjustments for tax year 2028 (" in text
     assert text.splitlines()[-1] == (
         "checked 0, changed 0, gone 0, unpinned 0, newer 1, unreachable 1"
@@ -795,7 +863,7 @@ def test_an_early_failure_keeps_hosts_it_never_probed(
 ) -> None:
     args, out = _state(tmp_path, ["files.vendor.test", "news.vendor.test"])
     routes = _routes()
-    routes["/newsroom/news-releases-for-current-month"] = [(500, b"down")]
+    routes["/newsroom/news-releases-for-current-month"] = [(400, b"bad")]
     code, _, net = _run(tmp_path, routes, state_args=args)
     text = _output(capsys)
     assert code == 2
@@ -803,6 +871,22 @@ def test_an_early_failure_keeps_hosts_it_never_probed(
     assert FILES_IP not in [host for host, _ in net.attempts]
     # The newsroom host answered, so it is cleared; the pinned host was never probed.
     assert _hosts(out) == ["files.vendor.test"]
+
+
+def test_a_blocked_watcher_page_warns_and_still_checks_sources(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, ["files.vendor.test", "news.vendor.test"])
+    routes = _routes()
+    routes["/newsroom/news-releases-for-current-month"] = [(403, b"blocked")]
+    code, _, net = _run(tmp_path, routes, state_args=args)
+    text = _output(capsys)
+    assert code == 0
+    assert f"⚠️ unreachable: irs_newsroom_url {NEWS_URL} (news.vendor.test)" in text
+    assert "::error::" not in text
+    assert FILES_IP in [host for host, _ in net.attempts]
+    # The newsroom answered with 403, so it is not a connection outage; files recovered.
+    assert _hosts(out) == []
 
 
 def test_a_malformed_watch_file_keeps_the_previous_hosts(
