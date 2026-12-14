@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import httpcore
+import httpx
 import pytest
 
 from tests.fake_network import FakeNetwork, answer
@@ -31,9 +32,14 @@ HOST_IPS = {
     "pages.vendor.test": "93.184.215.15",
     "news.vendor.test": "93.184.215.16",
     "hacienda.vendor.test": "93.184.215.17",
+    # A same-site name that resolves to a private address: the SSRF guard must refuse it.
+    "www.inside.vendor.test": "10.0.0.7",
+    # The same-site .gov name of files.vendor.test, on its own address.
+    "files.vendor.gov": "93.184.215.18",
 }
 FILES_IP = HOST_IPS["files.vendor.test"]
 NEWS_IP = HOST_IPS["news.vendor.test"]
+GOV_IP = HOST_IPS["files.vendor.gov"]
 PDF_URL = "https://files.vendor.test/sample.pdf"
 HTML_URL = "https://pages.vendor.test/guide"
 OPEN_URL = "https://files.vendor.test/unpinned.pdf"
@@ -55,6 +61,8 @@ class RoutedNetwork(FakeNetwork):
         super().__init__()
         self.routes = routes
         self.hits: dict[str, int] = {}
+        # A ``Location`` header to send with a path's answers, for redirects.
+        self.locations: dict[str, str] = {}
 
     def _on_write(self, written: bytearray, buffer: bytes, pending: bytearray) -> None:
         line = buffer.split(b"\r\n", 1)[0]
@@ -65,9 +73,11 @@ class RoutedNetwork(FakeNetwork):
             self.hits[path] = self.hits.get(path, 0) + 1
             status, body = sequence[index]
             reason = b"OK" if status == 200 else b"Error"
+            location = self.locations.get(path)
+            extra = b"Location: %s\r\n" % location.encode() if location else b""
             self.response = (
-                b"HTTP/1.1 %d %s\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
-                % (status, reason, len(body))
+                b"HTTP/1.1 %d %s\r\n%sContent-Length: %d\r\nConnection: close\r\n\r\n"
+                % (status, reason, extra, len(body))
             ) + body
         super()._on_write(written, buffer, pending)
 
@@ -948,3 +958,438 @@ def test_a_state_file_that_cannot_be_written_fails_the_monitor(
     assert text.splitlines()[-1].startswith(
         "::error::freshness monitor failed: could not write state:"
     )
+
+
+# Redirects. Same site means the same host after dropping one leading "www." label, or
+# the same labels under another top-level domain; anything else fails the monitor.
+
+REVISOR_ORG = "https://www.revisor.vendor.org/statutes/ch79.pdf"
+REVISOR_GOV = "https://revisor.vendor.gov/statutes/chapters/ch79.pdf"
+
+
+def _revisor_entry() -> list[dict[str, Any]]:
+    return [
+        {
+            "kind": "publication",
+            "id": "ks-revisor",
+            "url": REVISOR_ORG,
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-02",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("origin", "target", "same"),
+    [
+        ("files.vendor.test", "files.vendor.test", True),
+        ("www.ksrevisor.org", "ksrevisor.org", True),
+        ("ksrevisor.org", "www.ksrevisor.org", True),
+        ("www.ksrevisor.org", "ksrevisor.gov", True),
+        ("WWW.KSREVISOR.ORG.", "ksrevisor.gov", True),
+        ("www.ksrevisor.org", "evil.gov", False),
+        ("www.ksrevisor.org", "ksrevisor.gov.evil.test", False),
+        ("legis.state.pa.us", "other.state.pa.us", False),
+        ("files.vendor.test", "cdn.files.vendor.test", False),
+        ("www.gov", "gov", False),
+    ],
+)
+def test_same_site(origin: str, target: str, same: bool) -> None:
+    assert freshness._same_site(origin, target) is same
+
+
+def test_a_same_host_redirect_is_followed_quietly(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    routes = _routes(pdf=[(301, b"")])
+    routes["/moved.pdf"] = [(200, PDF_BODY)]
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = "/moved.pdf"
+    code, _, _net = _run(tmp_path, routes, net=net)
+    text = _output(capsys)
+    assert code == 0
+    assert net.hits["/sample.pdf"] == 1
+    assert net.hits["/moved.pdf"] == 1
+    assert "⚠️ moved" not in text
+    assert "❌" not in text
+    assert text.splitlines()[-1] == (
+        "checked 1, changed 0, gone 0, unpinned 0, newer 0, unreachable 0"
+    )
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_a_host_change_on_the_same_site_warns_and_still_checks_the_bytes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], status: int
+) -> None:
+    routes = _routes()
+    routes["/statutes/ch79.pdf"] = [(status, b"")]
+    routes["/statutes/chapters/ch79.pdf"] = [(200, PDF_BODY)]
+    net = RoutedNetwork(routes)
+    net.locations["/statutes/ch79.pdf"] = REVISOR_GOV
+    code, _, _net = _run(tmp_path, routes, net=net, extra_entries=_revisor_entry())
+    text = _output(capsys)
+    assert code == 0
+    assert f"⚠️ moved: ks-revisor {REVISOR_ORG} -> {REVISOR_GOV} (host revisor.vendor.gov)" in text
+    assert net.tls_server_names.count("revisor.vendor.gov") == 1
+    assert "::error::" not in text
+    assert "❌" not in text
+    assert text.splitlines()[-1] == (
+        "checked 2, changed 0, gone 0, unpinned 0, newer 0, unreachable 0"
+    )
+
+
+def test_a_changed_file_behind_a_same_site_redirect_is_stale(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    routes = _routes()
+    routes["/statutes/ch79.pdf"] = [(301, b"")]
+    routes["/statutes/chapters/ch79.pdf"] = [(200, OTHER_PDF)]
+    net = RoutedNetwork(routes)
+    net.locations["/statutes/ch79.pdf"] = REVISOR_GOV
+    code, _, _net = _run(tmp_path, routes, net=net, extra_entries=_revisor_entry())
+    text = _output(capsys)
+    assert code == 1
+    assert f"⚠️ moved: ks-revisor {REVISOR_ORG} -> {REVISOR_GOV}" in text
+    assert f"❌ Source changed: ks-revisor {REVISOR_ORG}" in text
+
+
+def test_a_www_swap_warns_as_a_host_change(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    routes = _routes(pdf=[(302, b"")])
+    routes["/files/sample.pdf"] = [(200, PDF_BODY)]
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = "https://www.files.vendor.test/files/sample.pdf"
+    code, _, _net = _run(tmp_path, routes, net=net)
+    text = _output(capsys)
+    assert code == 0
+    assert (
+        f"⚠️ moved: us-sample {PDF_URL} -> https://www.files.vendor.test/files/sample.pdf "
+        "(host www.files.vendor.test)"
+    ) in text
+    assert "www.files.vendor.test" in net.tls_server_names
+
+
+def test_a_moved_watcher_page_warns(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    routes = _routes()
+    routes["/newsroom/news-releases-for-current-month"] = [(301, b"")]
+    routes["/newsroom/current"] = [(200, _newsroom())]
+    net = RoutedNetwork(routes)
+    moved = "https://www.news.vendor.test/newsroom/current"
+    net.locations["/newsroom/news-releases-for-current-month"] = moved
+    code, _, _net = _run(tmp_path, routes, net=net)
+    text = _output(capsys)
+    assert code == 0
+    assert f"⚠️ moved: irs_newsroom_url {NEWS_URL} -> {moved} (host www.news.vendor.test)" in text
+    assert "::error::" not in text
+
+
+@pytest.mark.parametrize(
+    ("location", "reason"),
+    [
+        ("https://elsewhere.test/sample.pdf", "redirect off the site"),
+        ("https://cdn.files.vendor.test/sample.pdf", "redirect off the site"),
+        ("http://files.vendor.test/sample.pdf", "redirect to a non-https URL"),
+        ("ftp://files.vendor.test/sample.pdf", "redirect to a non-https URL"),
+        ("https://files.vendor.test:8443/sample.pdf", "redirect to another port"),
+    ],
+)
+def test_a_redirect_that_must_not_be_followed_fails_the_monitor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], location: str, reason: str
+) -> None:
+    routes = _routes(pdf=[(301, b"")])
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = location
+    code, _, _net = _run(tmp_path, routes, net=net)
+    text = _output(capsys)
+    assert code == 2
+    assert f"::error::freshness monitor failed: request failed: {PDF_URL} ({reason}: " in text
+    assert net.hits["/sample.pdf"] == 1
+    assert net.tls_server_names.count("files.vendor.test") == 1
+    assert "elsewhere.test" not in net.tls_server_names
+    assert "cdn.files.vendor.test" not in net.tls_server_names
+    assert "⚠️ moved" not in text
+
+
+def test_a_redirect_target_with_a_bad_port_is_not_followed() -> None:
+    target, problem = freshness._redirect_target(PDF_URL, PDF_URL, "https://files.vendor.test:x/a")
+    assert target == "https://files.vendor.test:x/a"
+    assert problem == "bad redirect: invalid Location https://files.vendor.test:x/a"
+
+
+def test_a_location_httpx_cannot_parse_fails_the_monitor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # httpx rejects the header itself (RemoteProtocolError "Invalid URL in location
+    # header"). The host answered, so this is a bad redirect, not an outage: no retry.
+    routes = _routes(pdf=[(301, b"")])
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = "https://files.vendor.test:bad/sample.pdf"
+    args, out = _state(tmp_path, ["files.vendor.test"])
+    code, _, _net = _run(tmp_path, routes, net=net, state_args=args)
+    text = _output(capsys)
+    assert code == 2
+    assert (
+        f"::error::freshness monitor failed: request failed: {PDF_URL} "
+        "(bad redirect: Invalid URL in location header"
+    ) in text
+    assert net.hits["/sample.pdf"] == 1
+    assert "⚠️ unreachable" not in text
+    assert "⚠️ moved" not in text
+    assert _hosts(out) == []
+
+
+def test_other_protocol_errors_are_not_treated_as_a_bad_location() -> None:
+    plain = httpx.RemoteProtocolError("Server disconnected without sending a response.")
+    assert not freshness._is_bad_location(plain)
+    assert not freshness._is_bad_location(httpx.ConnectError("Invalid URL in location header"))
+
+
+def test_a_same_site_redirect_to_a_private_address_is_refused(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    routes = _routes()
+    routes["/inside.pdf"] = [(301, b"")]
+    routes["/private.pdf"] = [(200, PDF_BODY)]
+    net = RoutedNetwork(routes)
+    net.locations["/inside.pdf"] = "https://www.inside.vendor.test/private.pdf"
+    extra = [
+        {
+            "kind": "publication",
+            "id": "us-inside",
+            "url": "https://inside.vendor.test/inside.pdf",
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-18",
+        }
+    ]
+    code, _, _net = _run(tmp_path, routes, net=net, extra_entries=extra)
+    text = _output(capsys)
+    assert code == 2
+    assert "request failed: https://inside.vendor.test/inside.pdf (refused: " in text
+    assert "/private.pdf" not in net.hits
+    assert ("10.0.0.7", 443) not in net.attempts
+
+
+def test_too_many_redirects_fail_the_monitor(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    routes = _routes(pdf=[(307, b"")])
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = "/sample.pdf"
+    code, _, _net = _run(tmp_path, routes, net=net)
+    text = _output(capsys)
+    assert code == 2
+    assert f"request failed: {PDF_URL} (more than 5 redirects)" in text
+    assert net.hits["/sample.pdf"] == 6
+
+
+def test_five_redirects_are_followed(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    routes = _routes(pdf=[(301, b"")])
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = "/hop1"
+    for hop in range(1, 5):
+        routes[f"/hop{hop}"] = [(302, b"")]
+        net.locations[f"/hop{hop}"] = f"/hop{hop + 1}"
+    routes["/hop5"] = [(200, PDF_BODY)]
+    code, _, _net = _run(tmp_path, routes, net=net)
+    assert code == 0
+    assert net.hits["/hop5"] == 1
+    assert "❌" not in _output(capsys)
+
+
+def test_a_redirect_clears_the_origin_host_from_the_previous_state(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, ["revisor.vendor.org", "www.revisor.vendor.org"])
+    routes = _routes()
+    routes["/statutes/ch79.pdf"] = [(301, b"")]
+    routes["/statutes/chapters/ch79.pdf"] = [(200, PDF_BODY)]
+    net = RoutedNetwork(routes)
+    net.locations["/statutes/ch79.pdf"] = REVISOR_GOV
+    code, _, _net = _run(tmp_path, routes, net=net, extra_entries=_revisor_entry(), state_args=args)
+    assert code == 0
+    # The previous state was read (no failure) and the host that answered is cleared.
+    assert _hosts(out) == []
+    assert "malformed previous state" not in _output(capsys)
+
+
+def test_an_unreachable_redirect_target_marks_the_target_host(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, None)
+    routes = _routes()
+    routes["/statutes/ch79.pdf"] = [(301, b"")]
+    net = RoutedNetwork(routes)
+    net.locations["/statutes/ch79.pdf"] = "https://news.vendor.test/statutes/chapters/ch79.pdf"
+    extra = [
+        {
+            "kind": "publication",
+            "id": "ks-revisor",
+            "url": "https://www.news.vendor.test/statutes/ch79.pdf",
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-02",
+        }
+    ]
+    code, _, _net = _run(
+        tmp_path,
+        routes,
+        net=net,
+        extra_entries=extra,
+        fail={NEWS_IP},
+        state_args=args,
+    )
+    text = _output(capsys)
+    assert code == 0
+    assert "⚠️ unreachable: ks-revisor https://www.news.vendor.test/statutes/ch79.pdf" in text
+    # The target that failed to connect is dead; the origin that answered the 301 is not.
+    assert _hosts(out) == ["news.vendor.test"]
+
+
+MOVED_PDF = "https://files.vendor.gov/moved.pdf"
+
+
+def _moved_entry() -> list[dict[str, Any]]:
+    return [
+        {
+            "kind": "publication",
+            "id": "us-moved",
+            "url": PDF_URL,
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-18",
+        },
+        {
+            "kind": "publication",
+            "id": "us-second",
+            "url": SECOND_URL,
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-18",
+        },
+    ]
+
+
+def _redirect_to_dead_target(second: bytes) -> RoutedNetwork:
+    """`/sample.pdf` answers 301 to files.vendor.gov, which cannot be reached."""
+    routes = _routes()
+    routes["/sample.pdf"] = [(301, b"")]
+    routes["/second.pdf"] = [(200, second)]
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = MOVED_PDF
+    return net
+
+
+def test_an_unreachable_redirect_target_does_not_skip_the_origins_other_urls(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, ["files.vendor.test"])
+    net = _redirect_to_dead_target(PDF_BODY)
+    code, _, _net = _run(
+        tmp_path, net.routes, net=net, extra_entries=_moved_entry(), fail={GOV_IP}, state_args=args
+    )
+    text = _output(capsys)
+    assert code == 0
+    assert f"⚠️ unreachable: us-moved {PDF_URL} -> {MOVED_PDF} (files.vendor.gov)" in text
+    assert f"⚠️ unreachable: us-moved {PDF_URL} (files.vendor.test)" not in text
+    assert "skipped: files.vendor.test unreachable" not in text
+    assert net.hits["/second.pdf"] == 1
+    assert [host for host, _ in net.attempts].count(GOV_IP) == 3
+    # The origin answered, so its previous outage is cleared; only the target is saved.
+    assert _hosts(out) == ["files.vendor.gov"]
+    # us-sample and us-moved share the redirected URL, so it counts twice.
+    assert text.splitlines()[-1] == (
+        "checked 1, changed 0, gone 0, unpinned 0, newer 0, unreachable 2"
+    )
+
+
+@pytest.mark.parametrize(("status", "hits"), [(403, 1), (429, 1), (503, 3)])
+def test_a_blocked_redirect_target_is_named_in_the_warning(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    waits: list[float],
+    status: int,
+    hits: int,
+) -> None:
+    """A target that answers 403, 429, or a 5xx on every try is named, and no host is saved."""
+    routes = _routes()
+    routes["/sample.pdf"] = [(301, b"")]
+    routes["/moved.pdf"] = [(status, b"")]
+    routes["/second.pdf"] = [(200, PDF_BODY)]
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = MOVED_PDF
+    args, out = _state(tmp_path, None)
+    code, _, _net = _run(
+        tmp_path, net.routes, net=net, extra_entries=_moved_entry(), state_args=args
+    )
+    text = _output(capsys)
+    assert code == 0
+    assert f"⚠️ unreachable: us-moved {PDF_URL} -> {MOVED_PDF} (files.vendor.gov)" in text
+    assert f"⚠️ unreachable: us-moved {PDF_URL} (files.vendor.test)" not in text
+    assert net.hits["/moved.pdf"] == hits
+    assert _hosts(out) == []
+
+
+def test_a_redirect_target_that_answers_is_cleared_even_if_the_run_is_cancelled(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def cancelled_sleep(seconds: float) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(freshness, "_sleep", cancelled_sleep)
+    routes = _routes()
+    routes["/sample.pdf"] = [(301, b"")]
+    routes["/moved.pdf"] = [(503, b"busy")]
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = MOVED_PDF
+    args, out = _state(tmp_path, ["files.vendor.gov"])
+    with pytest.raises(asyncio.CancelledError):
+        _run(tmp_path, net.routes, net=net, extra_entries=_moved_entry(), state_args=args)
+    _output(capsys)
+    # The redirect target answered (a 503) before the retry wait was cancelled, so its
+    # previous outage is cleared even though the run never finished.
+    assert net.hits["/moved.pdf"] == 1
+    assert _hosts(out) == []
+
+
+def test_a_failed_redirect_does_not_hide_a_change_on_the_origin(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Without the redirect, a changed /second.pdf is exit 1 whatever /sample.pdf answers.
+    plain = _routes(pdf=[(200, PDF_BODY)])
+    plain["/second.pdf"] = [(200, OTHER_PDF)]
+    base_code, _, _base = _run(tmp_path / "plain", plain, extra_entries=_moved_entry())
+    base_text = _output(capsys)
+    net = _redirect_to_dead_target(OTHER_PDF)
+    code, _, _net = _run(
+        tmp_path / "moved", net.routes, net=net, extra_entries=_moved_entry(), fail={GOV_IP}
+    )
+    text = _output(capsys)
+    assert base_code == 1
+    assert f"❌ Source changed: us-second {SECOND_URL}" in base_text
+    assert code >= base_code
+    assert code == 1
+    assert f"❌ Source changed: us-second {SECOND_URL}" in text
+    assert net.hits["/second.pdf"] == 1
+
+
+def test_a_malformed_location_fails_the_monitor_with_a_bad_redirect(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # httpx passes this header through; resolving it raises ValueError (bad IPv6 URL).
+    routes = _routes(pdf=[(301, b"")])
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = "https://[broken"
+    code, _, _net = _run(tmp_path, routes, net=net)
+    text = _output(capsys)
+    assert code == 2
+    assert (
+        f"::error::freshness monitor failed: request failed: {PDF_URL} "
+        "(bad redirect: invalid Location https://[broken)"
+    ) in text
+    assert net.hits["/sample.pdf"] == 1
+    assert "Traceback" not in text
+    assert text.splitlines()[-1].startswith("checked ")
+
+
+def test_a_malformed_location_is_a_bad_redirect() -> None:
+    target, problem = freshness._redirect_target(PDF_URL, PDF_URL, "https://[broken")
+    assert target == "https://[broken"
+    assert problem == "bad redirect: invalid Location https://[broken"

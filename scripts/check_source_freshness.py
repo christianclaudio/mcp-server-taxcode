@@ -12,6 +12,17 @@ as ``⚠️ unreachable`` (that URL only; other URLs on the same host are still 
 ``--previous-state`` reads the hosts the last run could not reach and ``--state-out``
 writes this run's (a JSON list of host names).
 
+A redirect (HTTP 301, 302, 303, 307 or 308 with a ``Location``) is followed, at most five
+hops, when every hop stays on the same site as the manifest URL. Same site means the host
+is unchanged after dropping one leading ``www.`` label from each side (a www/apex swap), or
+every label except the last one matches (the same name under another top-level domain,
+such as ``www.ksrevisor.org`` to ``ksrevisor.gov``). Each hop is checked like the first
+request: HTTPS only, and the same SSRF guard, so a private or reserved address is still
+refused. A redirect that ends on another host is printed as ``⚠️ moved`` with the new URL,
+and the body found there is checked against the recorded hash as usual. A redirect off
+the site, to plain http, to a non-default port, or past five hops fails the monitor
+(exit 2), the same as an unexpected HTTP status.
+
 Exit 0 means fresh (warnings allowed, including unreachable or blocked sources). Exit 1
 means at least one ``❌`` line (a pinned file changed or disappeared, or a newer
 publication is missing from the catalog). Exit 2 means the monitor itself failed (a
@@ -36,7 +47,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -83,6 +94,8 @@ _FETCH_TIMEOUT = httpx.Timeout(30.0, connect=10.0)
 _GLOBAL_CONCURRENCY = 4
 _ATTEMPTS = 3
 _BACKOFF_SECONDS = (2.0, 5.0)
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 5
 # The wait between attempts. Tests replace this so retries do not sleep.
 _sleep = asyncio.sleep
 
@@ -115,6 +128,10 @@ class FetchResult:
     body: bytes = b""
     error: str | None = None
     unreachable: bool = False
+    # Where a followed redirect ended, when that is not the requested URL.
+    final_url: str | None = None
+    # The host whose connection failed, when a followed redirect ended unreachable.
+    unreachable_host: str | None = None
 
 
 @dataclass
@@ -339,18 +356,68 @@ def _is_unreachable_result(result: FetchResult) -> bool:
     return result.unreachable or _is_blocked_status(result.status)
 
 
-async def _get_once(client: httpx.AsyncClient, url: str, probed: set[str]) -> FetchResult:
-    """GET ``url`` up to ``_ATTEMPTS`` times, waiting ``_BACKOFF_SECONDS`` between tries.
+def _site_labels(host: str) -> tuple[str, ...]:
+    """The host's labels, lowercased, without one leading ``www`` label."""
+    labels = tuple(host.lower().rstrip(".").split("."))
+    if len(labels) > 2 and labels[0] == "www":
+        return labels[1:]
+    return labels
 
-    The host is added to ``probed`` as soon as any response arrives, before a 5xx retry
-    waits, so a run cancelled during that wait still counts the host as answered.
+
+def _same_site(origin: str, target: str) -> bool:
+    """True for the same host, a www/apex swap, or the same name under another TLD.
+
+    The standard library has no public suffix list and the monitor adds no dependency,
+    so "site" is kept narrow: after dropping one leading ``www`` label, either every
+    label matches, or the label count matches and only the last (top-level) label
+    differs (``www.ksrevisor.org`` and ``ksrevisor.gov``). Any other host is off the site.
+    """
+    a, b = _site_labels(origin), _site_labels(target)
+    return a == b or (len(a) == len(b) >= 2 and a[:-1] == b[:-1])
+
+
+def _redirect_target(origin: str, current: str, location: str) -> tuple[str, str | None]:
+    """The absolute URL a redirect points to, or a reason it must not be followed."""
+    shown = location.strip()
+    try:
+        target = urljoin(current, shown)
+        parsed = urlparse(target)
+        port = parsed.port
+    except ValueError:
+        # A malformed Location, such as an unclosed IPv6 bracket, cannot be resolved.
+        return shown, f"bad redirect: invalid Location {shown}"
+    if parsed.scheme.lower() != "https":
+        return target, f"redirect to a non-https URL: {target}"
+    if port not in (None, 443):
+        return target, f"redirect to another port: {target}"
+    if not _same_site(_host(origin), parsed.hostname or ""):
+        return target, f"redirect off the site: {target}"
+    return target, None
+
+
+def _is_bad_location(exc: Exception) -> bool:
+    """httpx reports a Location header it cannot parse as a protocol error with this text."""
+    return isinstance(exc, httpx.RemoteProtocolError) and str(exc).startswith(
+        "Invalid URL in location header"
+    )
+
+
+async def _get_hop(
+    client: httpx.AsyncClient, url: str, origin_host: str, probed: set[str]
+) -> tuple[FetchResult, str | None]:
+    """GET one URL with retries. The second item is a redirect's ``Location``, if any.
+
+    The origin host and the host of ``url`` (a redirect target, on later hops) are added to
+    ``probed`` as soon as any response arrives, before a 5xx retry waits, so a run cancelled
+    during that wait still counts them as answered, and a recovered target loses its outage.
     A 5xx is retried and the last answer kept. A timeout or transport error on the last
-    attempt makes the URL unreachable. An SSRF refusal is returned at once.
+    attempt makes the URL unreachable. An SSRF refusal, or a Location header httpx cannot
+    parse, is returned at once as an error.
     """
     try:
         safe = validate_outbound_url(url)
     except SSRFValidationError as exc:
-        return FetchResult(error=f"refused: {exc}")
+        return FetchResult(error=f"refused: {exc}"), None
     last_error = "connection failed"
     for attempt in range(_ATTEMPTS):
         if attempt:
@@ -358,15 +425,49 @@ async def _get_once(client: httpx.AsyncClient, url: str, probed: set[str]) -> Fe
         try:
             response = await client.get(safe)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
+            if _is_bad_location(exc):
+                # The host answered, but its Location header is not a URL: fail, not retry.
+                probed.add(origin_host)
+                probed.add(_host(url))
+                return FetchResult(error=f"bad redirect: {exc}"), None
             last_error = f"connection failed: {exc}"
             continue
         except TemplateError as exc:
-            return FetchResult(error=f"refused: {exc}")
+            return FetchResult(error=f"refused: {exc}"), None
+        probed.add(origin_host)
         probed.add(_host(url))
         if _is_server_error_status(response.status_code) and attempt < _ATTEMPTS - 1:
             continue
-        return FetchResult(status=response.status_code, body=response.content)
-    return FetchResult(error=last_error, unreachable=True)
+        location = response.headers.get("location", "").strip()
+        if response.status_code in _REDIRECT_STATUSES and location:
+            return FetchResult(status=response.status_code), location
+        return FetchResult(status=response.status_code, body=response.content), None
+    return FetchResult(error=last_error, unreachable=True), None
+
+
+async def _get_once(client: httpx.AsyncClient, url: str, probed: set[str]) -> FetchResult:
+    """GET ``url``, following same-site redirects for at most ``_MAX_REDIRECTS`` hops.
+
+    Each hop is validated and retried on its own (see ``_get_hop``). A redirect that
+    must not be followed (off the site, not https, another port, or one hop too many) is
+    an error, which fails the monitor. ``final_url`` is set when the answer came from
+    another URL.
+    """
+    origin_host = _host(url)
+    current = url
+    for _hop in range(_MAX_REDIRECTS + 1):
+        result, location = await _get_hop(client, current, origin_host, probed)
+        if location is None:
+            if current != url:
+                result.final_url = current
+                if result.unreachable:
+                    # The redirect target failed, not the host that answered the redirect.
+                    result.unreachable_host = _host(current)
+            return result
+        current, problem = _redirect_target(url, current, location)
+        if problem is not None:
+            return FetchResult(error=problem)
+    return FetchResult(error=f"more than {_MAX_REDIRECTS} redirects")
 
 
 async def _fetch_all(urls: list[str], dead: set[str], probed: set[str]) -> dict[str, FetchResult]:
@@ -391,7 +492,7 @@ async def _fetch_all(urls: list[str], dead: set[str], probed: set[str]) -> dict[
                 result = await _get_once(client, url, probed)
             probed.add(host)
             if result.unreachable:
-                dead.add(host)
+                dead.add(result.unreachable_host or host)
             return url, result
 
     async with httpx.AsyncClient(
@@ -503,9 +604,25 @@ def _calendar_backstop(newest: int, report: Report) -> None:
         )
 
 
-def _warn_unreachable(report: Report, label: str, url: str) -> None:
+def _warn_unreachable(report: Report, label: str, url: str, result: FetchResult) -> None:
+    """Name the host that failed: the redirect target when a followed redirect failed.
+
+    That covers a target that could not be reached and one that answered 403, 429, or a
+    5xx, so the host is taken from the target URL rather than from ``unreachable_host``.
+    """
     report.unreachable += 1
+    target = result.final_url
+    if target is not None:
+        report.lines.append(f"⚠️ unreachable: {label} {url} -> {target} ({_host(target)})")
+        return
     report.lines.append(f"⚠️ unreachable: {label} {url} ({_host(url)})")
+
+
+def _warn_moved(report: Report, label: str, url: str, result: FetchResult) -> None:
+    """A same-site redirect that ended on another host: update the manifest URL."""
+    final = result.final_url
+    if final is not None and _host(final) != _host(url):
+        report.lines.append(f"⚠️ moved: {label} {url} -> {final} (host {_host(final)})")
 
 
 def _load_state(path: Path | None) -> tuple[set[str] | None, str | None]:
@@ -601,22 +718,23 @@ async def _run_check(
     if newest is None:
         return _fail(report, "federal standard deduction table is missing")
     pinned, unpinned = _iter_manifest(data_dir)
-    for row in unpinned:
+    for open_row in unpinned:
         report.unpinned += 1
-        report.lines.append(f"⚠️ unpinned: {row.manifest_id} {row.url}")
+        report.lines.append(f"⚠️ unpinned: {open_row.manifest_id} {open_row.url}")
     pages = _watcher_pages(watch)
     labels = ("irs_newsroom_url", "hacienda_listing_url", "hacienda_listing_url")
     fetched = await _fetch_all(pages, dead, probed)
     for label, url in zip(labels, pages, strict=True):
         result = fetched[url]
         if _is_unreachable_result(result):
-            _warn_unreachable(report, label, url)
+            _warn_unreachable(report, label, url, result)
             continue
         if result.error is not None or result.status != 200:
             detail = result.error or f"HTTP {result.status}"
             return _fail(report, f"watcher page fetch failed: {url} ({detail})")
         if _is_not_found_page(result.body):
             return _fail(report, f"watcher page canonical is {_NOT_FOUND_PATH}: {url}")
+        _warn_moved(report, label, url, result)
     if not _is_unreachable_result(fetched[pages[0]]):
         irs_problem = _check_irs(fetched[pages[0]].body, newest, report)
         if irs_problem:
@@ -649,8 +767,9 @@ async def _run_check(
     for row in pinned:
         result = bodies[row.url]
         if _is_unreachable_result(result):
-            _warn_unreachable(report, row.manifest_id, row.url)
+            _warn_unreachable(report, row.manifest_id, row.url, result)
             continue
+        _warn_moved(report, row.manifest_id, row.url, result)
         _classify_pinned(row, result, report)
         if report.failed:
             return _fail(report, report.failed)
