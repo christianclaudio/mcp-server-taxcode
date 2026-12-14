@@ -99,6 +99,27 @@
           "official": true,
           "retrieved": "2026-11-11",
           "content_sha256": "e888e819a62d34fba51dae317960c9bb5e12889d21d153ac78ab6bd67646d35a"
+        },
+        {
+          "tax_year": 2025,
+          "values": {
+            "exemption_2025.single": 2850.0,
+            "exemption_2025.mfj": 5700.0
+          },
+          "url": "https://tax.illinois.gov/content/dam/soi/en/web/tax/forms/incometax/documents/currentyear/individual/il-1040-instr.pdf",
+          "official": true,
+          "retrieved": "2026-12-14",
+          "content_sha256": "e888e819a62d34fba51dae317960c9bb5e12889d21d153ac78ab6bd67646d35a"
+        },
+        {
+          "tax_year": 2026,
+          "values": {
+            "exemption_2026.single": 2925.0
+          },
+          "url": "https://tax.illinois.gov/content/dam/soi/en/web/tax/forms/withholding/documents/currentyear/il-700-t.pdf",
+          "official": true,
+          "retrieved": "2026-12-14",
+          "content_sha256": "f8f05eda8025bc8b80b7dee5fa9a69af04e2c32b3320386ace7027b5fc6d635e"
         }
       ]
     },

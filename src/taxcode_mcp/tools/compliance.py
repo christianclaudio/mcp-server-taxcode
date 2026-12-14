@@ -1963,11 +1963,7 @@ def evaluate_state_residency(
         is_resident = is_domiciled or (days_in_state >= 183 and maintains_permanent_abode)
         rate_authority = "35 ILCS 5/201"
         rate_desc = f"Flat {_pct(RATE_TABLES['IL']['rate'])} rate {_FLAT_BY_CONSTITUTION}"
-        exemption = (
-            _extra_amount(RATE_TABLES["IL"], "exemption", status_key, tax_year, "IL")
-            if _is_extra(status_key)
-            else _allowance(RATE_TABLES["IL"], is_mfj)
-        )
+        exemption = _extra_amount(RATE_TABLES["IL"], "exemption", status_key, tax_year, "IL")
         taxable_income = max(0.0, federal_agi - exemption)
         estimated_tax = round(taxable_income * RATE_TABLES["IL"]["rate"], 2) if is_resident else 0.0
 
