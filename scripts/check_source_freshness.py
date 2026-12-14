@@ -395,15 +395,24 @@ def _redirect_target(origin: str, current: str, location: str) -> tuple[str, str
     return target, None
 
 
+def _is_bad_location(exc: Exception) -> bool:
+    """httpx reports a Location header it cannot parse as a protocol error with this text."""
+    return isinstance(exc, httpx.RemoteProtocolError) and str(exc).startswith(
+        "Invalid URL in location header"
+    )
+
+
 async def _get_hop(
     client: httpx.AsyncClient, url: str, origin_host: str, probed: set[str]
 ) -> tuple[FetchResult, str | None]:
     """GET one URL with retries. The second item is a redirect's ``Location``, if any.
 
-    The origin host is added to ``probed`` as soon as any response arrives, before a
-    5xx retry waits, so a run cancelled during that wait still counts the host as answered.
+    The origin host and the host of ``url`` (a redirect target, on later hops) are added to
+    ``probed`` as soon as any response arrives, before a 5xx retry waits, so a run cancelled
+    during that wait still counts them as answered, and a recovered target loses its outage.
     A 5xx is retried and the last answer kept. A timeout or transport error on the last
-    attempt makes the URL unreachable. An SSRF refusal is returned at once.
+    attempt makes the URL unreachable. An SSRF refusal, or a Location header httpx cannot
+    parse, is returned at once as an error.
     """
     try:
         safe = validate_outbound_url(url)
@@ -416,11 +425,17 @@ async def _get_hop(
         try:
             response = await client.get(safe)
         except (httpx.TimeoutException, httpx.TransportError) as exc:
+            if _is_bad_location(exc):
+                # The host answered, but its Location header is not a URL: fail, not retry.
+                probed.add(origin_host)
+                probed.add(_host(url))
+                return FetchResult(error=f"bad redirect: {exc}"), None
             last_error = f"connection failed: {exc}"
             continue
         except TemplateError as exc:
             return FetchResult(error=f"refused: {exc}"), None
         probed.add(origin_host)
+        probed.add(_host(url))
         if _is_server_error_status(response.status_code) and attempt < _ATTEMPTS - 1:
             continue
         location = response.headers.get("location", "").strip()

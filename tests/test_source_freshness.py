@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import httpcore
+import httpx
 import pytest
 
 from tests.fake_network import FakeNetwork, answer
@@ -1116,20 +1117,32 @@ def test_a_redirect_target_with_a_bad_port_is_not_followed() -> None:
     assert problem == "bad redirect: invalid Location https://files.vendor.test:x/a"
 
 
-def test_a_location_httpx_cannot_parse_is_a_protocol_error(
+def test_a_location_httpx_cannot_parse_fails_the_monitor(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # httpx rejects the header itself (RemoteProtocolError), so it is retried like a
-    # dropped connection and ends as unreachable; nothing is fetched from it.
+    # httpx rejects the header itself (RemoteProtocolError "Invalid URL in location
+    # header"). The host answered, so this is a bad redirect, not an outage: no retry.
     routes = _routes(pdf=[(301, b"")])
     net = RoutedNetwork(routes)
     net.locations["/sample.pdf"] = "https://files.vendor.test:bad/sample.pdf"
-    code, _, _net = _run(tmp_path, routes, net=net)
+    args, out = _state(tmp_path, ["files.vendor.test"])
+    code, _, _net = _run(tmp_path, routes, net=net, state_args=args)
     text = _output(capsys)
-    assert code == 0
-    assert net.hits["/sample.pdf"] == 3
-    assert f"⚠️ unreachable: us-sample {PDF_URL} (files.vendor.test)" in text
+    assert code == 2
+    assert (
+        f"::error::freshness monitor failed: request failed: {PDF_URL} "
+        "(bad redirect: Invalid URL in location header"
+    ) in text
+    assert net.hits["/sample.pdf"] == 1
+    assert "⚠️ unreachable" not in text
     assert "⚠️ moved" not in text
+    assert _hosts(out) == []
+
+
+def test_other_protocol_errors_are_still_retried() -> None:
+    plain = httpx.RemoteProtocolError("Server disconnected without sending a response.")
+    assert not freshness._is_bad_location(plain)
+    assert not freshness._is_bad_location(httpx.ConnectError("Invalid URL in location header"))
 
 
 def test_a_same_site_redirect_to_a_private_address_is_refused(
@@ -1285,6 +1298,28 @@ def test_an_unreachable_redirect_target_does_not_skip_the_origins_other_urls(
     assert text.splitlines()[-1] == (
         "checked 1, changed 0, gone 0, unpinned 0, newer 0, unreachable 2"
     )
+
+
+def test_a_redirect_target_that_answers_is_cleared_even_if_the_run_is_cancelled(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def cancelled_sleep(seconds: float) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(freshness, "_sleep", cancelled_sleep)
+    routes = _routes()
+    routes["/sample.pdf"] = [(301, b"")]
+    routes["/moved.pdf"] = [(503, b"busy")]
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = MOVED_PDF
+    args, out = _state(tmp_path, ["files.vendor.gov"])
+    with pytest.raises(asyncio.CancelledError):
+        _run(tmp_path, net.routes, net=net, extra_entries=_moved_entry(), state_args=args)
+    _output(capsys)
+    # The redirect target answered (a 503) before the retry wait was cancelled, so its
+    # previous outage is cleared even though the run never finished.
+    assert net.hits["/moved.pdf"] == 1
+    assert _hosts(out) == []
 
 
 def test_a_failed_redirect_does_not_hide_a_change_on_the_origin(
