@@ -130,6 +130,8 @@ class FetchResult:
     unreachable: bool = False
     # Where a followed redirect ended, when that is not the requested URL.
     final_url: str | None = None
+    # The host whose connection failed, when a followed redirect ended unreachable.
+    unreachable_host: str | None = None
 
 
 @dataclass
@@ -376,14 +378,16 @@ def _same_site(origin: str, target: str) -> bool:
 
 def _redirect_target(origin: str, current: str, location: str) -> tuple[str, str | None]:
     """The absolute URL a redirect points to, or a reason it must not be followed."""
-    target = urljoin(current, location.strip())
-    parsed = urlparse(target)
-    if parsed.scheme.lower() != "https":
-        return target, f"redirect to a non-https URL: {target}"
+    shown = location.strip()
     try:
+        target = urljoin(current, shown)
+        parsed = urlparse(target)
         port = parsed.port
     except ValueError:
-        return target, f"redirect to an invalid URL: {target}"
+        # A malformed Location, such as an unclosed IPv6 bracket, cannot be resolved.
+        return shown, f"bad redirect: invalid Location {shown}"
+    if parsed.scheme.lower() != "https":
+        return target, f"redirect to a non-https URL: {target}"
     if port not in (None, 443):
         return target, f"redirect to another port: {target}"
     if not _same_site(_host(origin), parsed.hostname or ""):
@@ -441,6 +445,9 @@ async def _get_once(client: httpx.AsyncClient, url: str, probed: set[str]) -> Fe
         if location is None:
             if current != url:
                 result.final_url = current
+                if result.unreachable:
+                    # The redirect target failed, not the host that answered the redirect.
+                    result.unreachable_host = _host(current)
             return result
         current, problem = _redirect_target(url, current, location)
         if problem is not None:
@@ -470,7 +477,7 @@ async def _fetch_all(urls: list[str], dead: set[str], probed: set[str]) -> dict[
                 result = await _get_once(client, url, probed)
             probed.add(host)
             if result.unreachable:
-                dead.add(host)
+                dead.add(result.unreachable_host or host)
             return url, result
 
     async with httpx.AsyncClient(

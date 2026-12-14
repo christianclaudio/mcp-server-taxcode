@@ -33,9 +33,12 @@ HOST_IPS = {
     "hacienda.vendor.test": "93.184.215.17",
     # A same-site name that resolves to a private address: the SSRF guard must refuse it.
     "www.inside.vendor.test": "10.0.0.7",
+    # The same-site .gov name of files.vendor.test, on its own address.
+    "files.vendor.gov": "93.184.215.18",
 }
 FILES_IP = HOST_IPS["files.vendor.test"]
 NEWS_IP = HOST_IPS["news.vendor.test"]
+GOV_IP = HOST_IPS["files.vendor.gov"]
 PDF_URL = "https://files.vendor.test/sample.pdf"
 HTML_URL = "https://pages.vendor.test/guide"
 OPEN_URL = "https://files.vendor.test/unpinned.pdf"
@@ -1110,7 +1113,7 @@ def test_a_redirect_that_must_not_be_followed_fails_the_monitor(
 def test_a_redirect_target_with_a_bad_port_is_not_followed() -> None:
     target, problem = freshness._redirect_target(PDF_URL, PDF_URL, "https://files.vendor.test:x/a")
     assert target == "https://files.vendor.test:x/a"
-    assert problem == "redirect to an invalid URL: https://files.vendor.test:x/a"
+    assert problem == "bad redirect: invalid Location https://files.vendor.test:x/a"
 
 
 def test_a_location_httpx_cannot_parse_is_a_protocol_error(
@@ -1197,7 +1200,7 @@ def test_a_redirect_clears_the_origin_host_from_the_previous_state(
     assert "malformed previous state" not in _output(capsys)
 
 
-def test_an_unreachable_redirect_target_marks_the_origin_host(
+def test_an_unreachable_redirect_target_marks_the_target_host(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     args, out = _state(tmp_path, None)
@@ -1225,4 +1228,105 @@ def test_an_unreachable_redirect_target_marks_the_origin_host(
     text = _output(capsys)
     assert code == 0
     assert "⚠️ unreachable: ks-revisor https://www.news.vendor.test/statutes/ch79.pdf" in text
-    assert "www.news.vendor.test" in _hosts(out)
+    # The target that failed to connect is dead; the origin that answered the 301 is not.
+    assert _hosts(out) == ["news.vendor.test"]
+
+
+MOVED_PDF = "https://files.vendor.gov/moved.pdf"
+
+
+def _moved_entry() -> list[dict[str, Any]]:
+    return [
+        {
+            "kind": "publication",
+            "id": "us-moved",
+            "url": PDF_URL,
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-18",
+        },
+        {
+            "kind": "publication",
+            "id": "us-second",
+            "url": SECOND_URL,
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-18",
+        },
+    ]
+
+
+def _redirect_to_dead_target(second: bytes) -> RoutedNetwork:
+    """`/sample.pdf` answers 301 to files.vendor.gov, which cannot be reached."""
+    routes = _routes()
+    routes["/sample.pdf"] = [(301, b"")]
+    routes["/second.pdf"] = [(200, second)]
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = MOVED_PDF
+    return net
+
+
+def test_an_unreachable_redirect_target_does_not_skip_the_origins_other_urls(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args, out = _state(tmp_path, ["files.vendor.test"])
+    net = _redirect_to_dead_target(PDF_BODY)
+    code, _, _net = _run(
+        tmp_path, net.routes, net=net, extra_entries=_moved_entry(), fail={GOV_IP}, state_args=args
+    )
+    text = _output(capsys)
+    assert code == 0
+    assert f"⚠️ unreachable: us-moved {PDF_URL} (files.vendor.test)" in text
+    assert "skipped: files.vendor.test unreachable" not in text
+    assert net.hits["/second.pdf"] == 1
+    assert [host for host, _ in net.attempts].count(GOV_IP) == 3
+    # The origin answered, so its previous outage is cleared; only the target is saved.
+    assert _hosts(out) == ["files.vendor.gov"]
+    # us-sample and us-moved share the redirected URL, so it counts twice.
+    assert text.splitlines()[-1] == (
+        "checked 1, changed 0, gone 0, unpinned 0, newer 0, unreachable 2"
+    )
+
+
+def test_a_failed_redirect_does_not_hide_a_change_on_the_origin(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Without the redirect, a changed /second.pdf is exit 1 whatever /sample.pdf answers.
+    plain = _routes(pdf=[(200, PDF_BODY)])
+    plain["/second.pdf"] = [(200, OTHER_PDF)]
+    base_code, _, _base = _run(tmp_path / "plain", plain, extra_entries=_moved_entry())
+    base_text = _output(capsys)
+    net = _redirect_to_dead_target(OTHER_PDF)
+    code, _, _net = _run(
+        tmp_path / "moved", net.routes, net=net, extra_entries=_moved_entry(), fail={GOV_IP}
+    )
+    text = _output(capsys)
+    assert base_code == 1
+    assert f"❌ Source changed: us-second {SECOND_URL}" in base_text
+    assert code >= base_code
+    assert code == 1
+    assert f"❌ Source changed: us-second {SECOND_URL}" in text
+    assert net.hits["/second.pdf"] == 1
+
+
+def test_a_malformed_location_fails_the_monitor_with_a_bad_redirect(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # httpx passes this header through; resolving it raises ValueError (bad IPv6 URL).
+    routes = _routes(pdf=[(301, b"")])
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = "https://[broken"
+    code, _, _net = _run(tmp_path, routes, net=net)
+    text = _output(capsys)
+    assert code == 2
+    assert (
+        f"::error::freshness monitor failed: request failed: {PDF_URL} "
+        "(bad redirect: invalid Location https://[broken)"
+    ) in text
+    assert net.hits["/sample.pdf"] == 1
+    assert "Traceback" not in text
+    assert text.splitlines()[-1].startswith("checked ")
+
+
+def test_a_malformed_location_is_a_bad_redirect() -> None:
+    target, problem = freshness._redirect_target(PDF_URL, PDF_URL, "https://[broken")
+    assert target == "https://[broken"
+    assert problem == "bad redirect: invalid Location https://[broken"
