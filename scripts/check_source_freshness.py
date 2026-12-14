@@ -589,8 +589,13 @@ def _calendar_backstop(newest: int, report: Report) -> None:
         )
 
 
-def _warn_unreachable(report: Report, label: str, url: str) -> None:
+def _warn_unreachable(report: Report, label: str, url: str, result: FetchResult) -> None:
+    """Name the host that failed: the redirect target when a followed redirect failed."""
     report.unreachable += 1
+    target = result.final_url
+    if result.unreachable_host is not None and target is not None:
+        report.lines.append(f"⚠️ unreachable: {label} {url} -> {target} ({result.unreachable_host})")
+        return
     report.lines.append(f"⚠️ unreachable: {label} {url} ({_host(url)})")
 
 
@@ -703,7 +708,7 @@ async def _run_check(
     for label, url in zip(labels, pages, strict=True):
         result = fetched[url]
         if _is_unreachable_result(result):
-            _warn_unreachable(report, label, url)
+            _warn_unreachable(report, label, url, result)
             continue
         if result.error is not None or result.status != 200:
             detail = result.error or f"HTTP {result.status}"
@@ -743,7 +748,7 @@ async def _run_check(
     for row in pinned:
         result = bodies[row.url]
         if _is_unreachable_result(result):
-            _warn_unreachable(report, row.manifest_id, row.url)
+            _warn_unreachable(report, row.manifest_id, row.url, result)
             continue
         _warn_moved(report, row.manifest_id, row.url, result)
         _classify_pinned(row, result, report)

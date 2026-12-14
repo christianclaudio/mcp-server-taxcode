@@ -1274,7 +1274,8 @@ def test_an_unreachable_redirect_target_does_not_skip_the_origins_other_urls(
     )
     text = _output(capsys)
     assert code == 0
-    assert f"⚠️ unreachable: us-moved {PDF_URL} (files.vendor.test)" in text
+    assert f"⚠️ unreachable: us-moved {PDF_URL} -> {MOVED_PDF} (files.vendor.gov)" in text
+    assert f"⚠️ unreachable: us-moved {PDF_URL} (files.vendor.test)" not in text
     assert "skipped: files.vendor.test unreachable" not in text
     assert net.hits["/second.pdf"] == 1
     assert [host for host, _ in net.attempts].count(GOV_IP) == 3
