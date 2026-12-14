@@ -1999,7 +1999,6 @@ def _illinois_exemption(tax_year: int, status: str, agi: float = 100000.0) -> tu
 @pytest.mark.parametrize(
     ("tax_year", "single", "joint"),
     [
-        (2023, 2775.0, 5550.0),
         (2024, 2775.0, 5550.0),
         (2025, 2850.0, 5700.0),
         (2026, 2925.0, 5850.0),
@@ -2010,7 +2009,7 @@ def test_illinois_exemption_follows_the_tax_year(
     tax_year: int, single: float, joint: float
 ) -> None:
     # 2025 IL-1040 instructions: $2,850 single, $5,700 joint. 2026 IL-700-T: $2,925 per
-    # exemption, so $5,850 for two. Years before 2024 read the base figure; 2027 reuses 2026.
+    # exemption, so $5,850 for two. 2027 reuses 2026. Years before 2024 refuse.
     for status, exemption in (("single", single), ("married_joint", joint)):
         assert _illinois_exemption(tax_year, status) == (
             exemption,
@@ -2022,9 +2021,8 @@ def test_illinois_exemption_follows_the_tax_year(
 def test_illinois_tax_by_year_at_100000_agi() -> None:
     assert [
         (year, _illinois_exemption(year, "single")[1], _illinois_exemption(year, "mfj")[1])
-        for year in (2023, 2024, 2025, 2026, 2027)
+        for year in (2024, 2025, 2026, 2027)
     ] == [
-        (2023, 4812.64, 4675.28),
         (2024, 4812.64, 4675.28),
         (2025, 4808.93, 4667.85),
         (2026, 4805.21, 4660.43),
@@ -2105,3 +2103,47 @@ def test_illinois_2025_exemption_matches_the_statute_summary_and_its_doc() -> No
     assert figure in row["text_en"]
     doc = Path(__file__).parent.parent / "docs" / "il" / "ilcs_5_204.md"
     assert figure in doc.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "tax_year",
+    [0, 1999, 2014, 2015, 2018, 2023],
+)
+@pytest.mark.parametrize(
+    "status",
+    ["single", "married_joint", "head_of_household", "married_separate"],
+)
+def test_illinois_exemption_before_2024_refuses(tax_year: int, status: str) -> None:
+    # No year before the first exemption on file borrows the 2024 figure.
+    with pytest.raises(
+        SafetyViolationError,
+        match=f"No Illinois exemption figure is on file for tax year {tax_year}",
+    ):
+        _resident_tax("IL", tax_year, 100000.0, status)
+    with pytest.raises(
+        SafetyViolationError,
+        match=f"No Illinois exemption figure is on file for tax year {tax_year}",
+    ):
+        compliance.evaluate_state_residency(
+            jurisdiction="IL",
+            days_in_state=0,
+            is_domiciled=False,
+            federal_agi=100000.0,
+            filing_status=status,
+            tax_year=tax_year,
+        )
+
+
+def test_illinois_exemption_floor_is_the_lowest_year_key() -> None:
+    il = compliance.RATE_TABLES["IL"]
+    years = [
+        int(key[len("exemption_") :])
+        for key in il
+        if key.startswith("exemption_") and key[len("exemption_") :].isdigit()
+    ]
+    assert compliance._illinois_first_exemption_year(il) == min(years) == 2024
+
+
+def test_illinois_2024_still_answers_single_and_joint() -> None:
+    assert _illinois_exemption(2024, "single") == (2775.0, 4812.64)
+    assert _illinois_exemption(2024, "mfj") == (5550.0, 4675.28)

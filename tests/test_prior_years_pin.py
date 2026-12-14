@@ -326,8 +326,9 @@ GA_SCHEDULE_YEARS = range(2018, 2024)
 # federal table: Colorado 2027 and 2028, the two publication pages, and answers that
 # had still matched the pin (the health check's publication count, and 2028 labels).
 # Plus 24 Illinois 2025-2028 answers: the exemption is that year's figure, not the 2024 one
-# (single and joint, three incomes above the exemption).
-CHANGED_OUT = 3940
+# (single and joint, three incomes above the exemption). Plus 48 Illinois 2018-2023 answers
+# that now refuse, because no exemption is on file before 2024 (single and joint, four incomes).
+CHANGED_OUT = 3988
 # Answers that newly list a Canada row or publication and sit outside the allowlists above.
 # A search in every jurisdiction ranks the Canada rows among the others, and the newest-first
 # publication pages list the CRA guidance. Each is the pinned base answer, byte for byte,
@@ -364,8 +365,8 @@ SCHEDULE_UPDATES: dict[str, Collection[int]] = {
     # Oregon 2025 OR-40 single standard deduction ($2,835), carried forward.
     "OR": {2025, 2026, 2027, 2028},
     # Illinois personal exemption: 2025 IL-1040 instructions, 2026 IL-700-T. 2027 and 2028
-    # carry the 2026 figure.
-    "IL": {2025, 2026, 2027, 2028},
+    # carry the 2026 figure. 2018-2023 refuse: no exemption is on file before 2024.
+    "IL": {2018, 2019, 2020, 2021, 2022, 2023, 2025, 2026, 2027, 2028},
 }
 
 
