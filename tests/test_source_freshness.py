@@ -1139,7 +1139,7 @@ def test_a_location_httpx_cannot_parse_fails_the_monitor(
     assert _hosts(out) == []
 
 
-def test_other_protocol_errors_are_still_retried() -> None:
+def test_other_protocol_errors_are_not_treated_as_a_bad_location() -> None:
     plain = httpx.RemoteProtocolError("Server disconnected without sending a response.")
     assert not freshness._is_bad_location(plain)
     assert not freshness._is_bad_location(httpx.ConnectError("Invalid URL in location header"))
