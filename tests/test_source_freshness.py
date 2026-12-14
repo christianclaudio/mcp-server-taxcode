@@ -1300,6 +1300,33 @@ def test_an_unreachable_redirect_target_does_not_skip_the_origins_other_urls(
     )
 
 
+@pytest.mark.parametrize(("status", "hits"), [(403, 1), (429, 1), (503, 3)])
+def test_a_blocked_redirect_target_is_named_in_the_warning(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    waits: list[float],
+    status: int,
+    hits: int,
+) -> None:
+    """A target that answers 403, 429, or a 5xx on every try is named, and no host is saved."""
+    routes = _routes()
+    routes["/sample.pdf"] = [(301, b"")]
+    routes["/moved.pdf"] = [(status, b"")]
+    routes["/second.pdf"] = [(200, PDF_BODY)]
+    net = RoutedNetwork(routes)
+    net.locations["/sample.pdf"] = MOVED_PDF
+    args, out = _state(tmp_path, None)
+    code, _, _net = _run(
+        tmp_path, net.routes, net=net, extra_entries=_moved_entry(), state_args=args
+    )
+    text = _output(capsys)
+    assert code == 0
+    assert f"⚠️ unreachable: us-moved {PDF_URL} -> {MOVED_PDF} (files.vendor.gov)" in text
+    assert f"⚠️ unreachable: us-moved {PDF_URL} (files.vendor.test)" not in text
+    assert net.hits["/moved.pdf"] == hits
+    assert _hosts(out) == []
+
+
 def test_a_redirect_target_that_answers_is_cleared_even_if_the_run_is_cancelled(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

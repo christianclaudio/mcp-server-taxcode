@@ -605,11 +605,15 @@ def _calendar_backstop(newest: int, report: Report) -> None:
 
 
 def _warn_unreachable(report: Report, label: str, url: str, result: FetchResult) -> None:
-    """Name the host that failed: the redirect target when a followed redirect failed."""
+    """Name the host that failed: the redirect target when a followed redirect failed.
+
+    That covers a target that could not be reached and one that answered 403, 429, or a
+    5xx, so the host is taken from the target URL rather than from ``unreachable_host``.
+    """
     report.unreachable += 1
     target = result.final_url
-    if result.unreachable_host is not None and target is not None:
-        report.lines.append(f"⚠️ unreachable: {label} {url} -> {target} ({result.unreachable_host})")
+    if target is not None:
+        report.lines.append(f"⚠️ unreachable: {label} {url} -> {target} ({_host(target)})")
         return
     report.lines.append(f"⚠️ unreachable: {label} {url} ({_host(url)})")
 
