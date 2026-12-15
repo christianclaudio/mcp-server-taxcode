@@ -17,7 +17,9 @@ from taxcode_mcp.catalog import (
     UNSOURCED_YEARS,
     CatalogError,
     dump_json,
+    load_catalog,
     load_rate_tables,
+    manifest_errors,
 )
 from taxcode_mcp.errors import SafetyViolationError
 from taxcode_mcp.tools import compliance
@@ -1986,3 +1988,162 @@ async def test_marked_year_reaches_the_client_as_a_tool_error(marked: Any) -> No
     assert isinstance(text, str)
     assert "No sourced deduction value exists for tax year 2027." in text
     assert reason in text
+
+
+def _illinois_exemption(tax_year: int, status: str, agi: float = 100000.0) -> tuple[float, float]:
+    """The exemption and tax the compliance tool applies to an Illinois resident's AGI."""
+    answer = _resident_tax("IL", tax_year, agi, status)
+    return agi - answer["taxable_net_income"], answer["estimated_state_tax"]
+
+
+@pytest.mark.parametrize(
+    ("tax_year", "single", "joint"),
+    [
+        (2024, 2775.0, 5550.0),
+        (2025, 2850.0, 5700.0),
+        (2026, 2925.0, 5850.0),
+        (2027, 2925.0, 5850.0),
+    ],
+)
+def test_illinois_exemption_follows_the_tax_year(
+    tax_year: int, single: float, joint: float
+) -> None:
+    # 2025 IL-1040 instructions: $2,850 single, $5,700 joint. 2026 IL-700-T: $2,925 per
+    # exemption, so $5,850 for two. 2027 reuses 2026. Years before 2024 refuse.
+    for status, exemption in (("single", single), ("married_joint", joint)):
+        assert _illinois_exemption(tax_year, status) == (
+            exemption,
+            round((100000.0 - exemption) * 0.0495, 2),
+        ), (tax_year, status)
+    assert _illinois_exemption(tax_year, "single")[1] > _illinois_exemption(tax_year, "mfj")[1]
+
+
+def test_illinois_tax_by_year_at_100000_agi() -> None:
+    assert [
+        (year, _illinois_exemption(year, "single")[1], _illinois_exemption(year, "mfj")[1])
+        for year in (2024, 2025, 2026, 2027)
+    ] == [
+        (2024, 4812.64, 4675.28),
+        (2025, 4808.93, 4667.85),
+        (2026, 4805.21, 4660.43),
+        (2027, 4805.21, 4660.43),
+    ]
+
+
+def test_illinois_head_of_household_and_separate_follow_single_where_sourced() -> None:
+    for year in (2024, 2025):
+        for status in ("head_of_household", "married_separate"):
+            assert _illinois_exemption(year, status) == _illinois_exemption(year, "single")
+    assert _illinois_exemption(2025, "hoh")[0] == 2850.0
+    assert _illinois_exemption(2025, "mfs")[0] == 2850.0
+    # The 2026 IL-700-T states no head-of-household or separate column, so those refuse.
+    for year in (2026, 2027):
+        for status in ("head_of_household", "married_separate"):
+            with pytest.raises(SafetyViolationError, match=r"tax year 202[67]"):
+                _resident_tax("IL", year, 100000.0, status)
+
+
+@pytest.mark.asyncio
+async def test_illinois_exemption_reaches_the_client_through_the_tool() -> None:
+    from fastmcp import Client
+
+    from taxcode_mcp.server import create_server
+
+    async with Client(create_server()) as client:
+        for year, status, tax in (
+            (2025, "single", 4808.93),
+            (2025, "married_joint", 4667.85),
+            (2026, "single", 4805.21),
+            (2026, "married_joint", 4660.43),
+        ):
+            result = await client.call_tool(
+                "compliance_evaluate_state_residency",
+                {
+                    "jurisdiction": "IL",
+                    "days_in_state": 300,
+                    "is_domiciled": True,
+                    "maintains_permanent_abode": True,
+                    "federal_agi": 100000.0,
+                    "filing_status": status,
+                    "tax_year": year,
+                },
+            )
+            computation = result.structured_content["tax_computation"]
+            assert computation["estimated_state_tax"] == tax, (year, status)
+
+
+def test_illinois_rate_table_and_manifest_pin_the_2025_and_2026_exemptions() -> None:
+    il = compliance.RATE_TABLES["IL"]
+    assert il["exemption"] == {"single": 2775.0, "mfj": 5550.0}
+    assert il["exemption_2024"]["single"] == 2775.0
+    assert il["exemption_2025"]["single"] == 2850.0
+    assert il["exemption_2025"]["mfj"] == 5700.0
+    assert il["exemption_2026"] == {"single": 2925.0, "mfj": 5850.0}
+    catalog = load_catalog(with_manifest=True)
+    assert manifest_errors(catalog) == []
+    entry = next(e for e in catalog.manifest if e["id"] == "il-rates")
+    pinned = {
+        (s["tax_year"], name): (value, s["url"].rsplit("/", 1)[-1])
+        for s in entry["year_sources"]
+        for name, value in s["values"].items()
+        if name.startswith(("exemption_2025.", "exemption_2026."))
+        and name.endswith((".single", ".mfj"))
+    }
+    assert pinned == {
+        (2025, "exemption_2025.single"): (2850.0, "il-1040-instr.pdf"),
+        (2025, "exemption_2025.mfj"): (5700.0, "il-1040-instr.pdf"),
+        (2026, "exemption_2026.single"): (2925.0, "il-700-t.pdf"),
+    }
+
+
+def test_illinois_2025_exemption_matches_the_statute_summary_and_its_doc() -> None:
+    figure = f"${compliance.RATE_TABLES['IL']['exemption_2025']['single']:,.0f}"
+    assert figure == "$2,850"
+    row = next(s for s in load_catalog().statutes if s["id"] == "il-stat-35-ilcs-5-204")
+    assert figure in row["text_en"]
+    doc = Path(__file__).parent.parent / "docs" / "il" / "ilcs_5_204.md"
+    assert figure in doc.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "tax_year",
+    [0, 1999, 2014, 2015, 2018, 2023],
+)
+@pytest.mark.parametrize(
+    "status",
+    ["single", "married_joint", "head_of_household", "married_separate"],
+)
+def test_illinois_exemption_before_2024_refuses(tax_year: int, status: str) -> None:
+    # No year before the first exemption on file borrows the 2024 figure.
+    with pytest.raises(
+        SafetyViolationError,
+        match=f"No Illinois exemption figure is on file for tax year {tax_year}",
+    ):
+        _resident_tax("IL", tax_year, 100000.0, status)
+    with pytest.raises(
+        SafetyViolationError,
+        match=f"No Illinois exemption figure is on file for tax year {tax_year}",
+    ):
+        compliance.evaluate_state_residency(
+            jurisdiction="IL",
+            days_in_state=0,
+            is_domiciled=False,
+            federal_agi=100000.0,
+            filing_status=status,
+            tax_year=tax_year,
+        )
+
+
+def test_illinois_exemption_floor_is_the_lowest_year_key() -> None:
+    il = compliance.RATE_TABLES["IL"]
+    years = [
+        int(key[len("exemption_") :])
+        for key in il
+        if key.startswith("exemption_") and key[len("exemption_") :].isdigit()
+    ]
+    assert compliance._illinois_first_exemption_year(il) == min(years) == 2024
+
+
+def test_illinois_2024_still_answers_single_and_joint() -> None:
+    assert _illinois_exemption(2024, "single") == (2775.0, 4812.64)
+    assert _illinois_exemption(2024, "mfj") == (5550.0, 4675.28)

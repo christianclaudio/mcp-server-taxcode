@@ -22,8 +22,8 @@
       }
     },
     "exemption_2025": {
-      "single": 2775.0,
-      "mfj": 5550.0,
+      "single": 2850.0,
+      "mfj": 5700.0,
       "hoh": {
         "same_as": "single",
         "quote": "Single filing status includes Single, Head of Household, Widowed, and Married filing separately."
@@ -34,8 +34,8 @@
       }
     },
     "exemption_2026": {
-      "single": 2775.0,
-      "mfj": 5550.0
+      "single": 2925.0,
+      "mfj": 5850.0
     }
   }
 }

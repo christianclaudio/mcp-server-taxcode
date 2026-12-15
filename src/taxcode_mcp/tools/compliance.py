@@ -1413,6 +1413,15 @@ def _table_has_status(table: Any, status: str) -> bool:
     return False
 
 
+def _illinois_first_exemption_year(params: Mapping[str, Any]) -> int:
+    """Earliest tax year the Illinois table holds an exemption for: the lowest exemption_YYYY."""
+    return min(
+        int(key[len("exemption_") :])
+        for key in params
+        if key.startswith("exemption_") and len(key) == len("exemption_") + 4 and key[-4:].isdigit()
+    )
+
+
 def _extra_amount(
     params: Mapping[str, Any], base: str, status: str, tax_year: int, state: str
 ) -> float:
@@ -1963,11 +1972,13 @@ def evaluate_state_residency(
         is_resident = is_domiciled or (days_in_state >= 183 and maintains_permanent_abode)
         rate_authority = "35 ILCS 5/201"
         rate_desc = f"Flat {_pct(RATE_TABLES['IL']['rate'])} rate {_FLAT_BY_CONSTITUTION}"
-        exemption = (
-            _extra_amount(RATE_TABLES["IL"], "exemption", status_key, tax_year, "IL")
-            if _is_extra(status_key)
-            else _allowance(RATE_TABLES["IL"], is_mfj)
-        )
+        first_year = _illinois_first_exemption_year(RATE_TABLES["IL"])
+        if tax_year < first_year:
+            raise SafetyViolationError(
+                f"No Illinois exemption figure is on file for tax year {tax_year}; "
+                f"the table holds it from tax year {first_year}."
+            )
+        exemption = _extra_amount(RATE_TABLES["IL"], "exemption", status_key, tax_year, "IL")
         taxable_income = max(0.0, federal_agi - exemption)
         estimated_tax = round(taxable_income * RATE_TABLES["IL"]["rate"], 2) if is_resident else 0.0
 
