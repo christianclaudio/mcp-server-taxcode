@@ -1247,8 +1247,8 @@ def _check_model_params(model: str, params: Mapping[str, Any], where: str) -> No
                 spec, sat = value[status], f"{at}.{status}"
                 _check(isinstance(spec, dict), f"{sat}: must be an object")
                 _check_keys(spec, ("full", "full_until", "step_agi", "step_amount"), sat)
-                for field in ("full", "full_until", "step_agi", "step_amount"):
-                    _check_amount(spec[field], f"{sat}.{field}")
+                for amount_key in ("full", "full_until", "step_agi", "step_amount"):
+                    _check_amount(spec[amount_key], f"{sat}.{amount_key}")
                 _check(spec["step_agi"] > 0.0, f"{sat}.step_agi: must be greater than 0.0")
         elif name == "phase_out_addback":
             _check(isinstance(value, dict), f"{at}: must be an object")
@@ -1260,8 +1260,8 @@ def _check_model_params(model: str, params: Mapping[str, Any], where: str) -> No
                 spec, sat = value[status], f"{at}.{status}"
                 _check(isinstance(spec, dict), f"{sat}: must be an object")
                 _check_keys(spec, ("start", "step_agi", "step_amount", "maximum"), sat)
-                for field in ("start", "step_agi", "step_amount", "maximum"):
-                    _check_amount(spec[field], f"{sat}.{field}")
+                for amount_key in ("start", "step_agi", "step_amount", "maximum"):
+                    _check_amount(spec[amount_key], f"{sat}.{amount_key}")
                 _check(spec["step_agi"] > 0.0, f"{sat}.step_agi: must be greater than 0.0")
         elif name == "tax_recapture":
             _check(isinstance(value, dict), f"{at}: must be an object")
