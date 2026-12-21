@@ -22,8 +22,8 @@
       "edition": "not_recorded",
       "official": true,
       "licence": "not_recorded",
-      "retrieved": "2026-10-23",
-      "content_sha256": "cc94d0ca620878fd5c44f65184ec2cb69ef5a74f62188890276f94759a3aa313",
+      "retrieved": "2026-12-21",
+      "content_sha256": "590e105aea94ab06e977f6ea0421770695d49ab8a0baa67c3ff2a76effb051c2",
       "enacting_law": "not_recorded",
       "effective_date": "not_recorded",
       "verification": "summary",
@@ -35,8 +35,8 @@
           },
           "url": "https://tax.idaho.gov/wp-content/uploads/forms/EIN00046/EIN00046_03-02-2026.pdf",
           "official": true,
-          "retrieved": "2026-11-11",
-          "content_sha256": "952263e92f7c096b10aba50555cc7c166c78efc3b6ce6e5029d4837404553005"
+          "retrieved": "2026-12-21",
+          "content_sha256": "502b15effde4a654d13a4d76b98aaae8510de6f9c8f05fb8c2364c7e29b1ef87"
         },
         {
           "tax_year": 2025,
@@ -48,8 +48,8 @@
           },
           "url": "https://tax.idaho.gov/wp-content/uploads/forms/EIN00046/EIN00046_03-02-2026.pdf",
           "official": true,
-          "retrieved": "2026-10-23",
-          "content_sha256": "952263e92f7c096b10aba50555cc7c166c78efc3b6ce6e5029d4837404553005"
+          "retrieved": "2026-12-21",
+          "content_sha256": "502b15effde4a654d13a4d76b98aaae8510de6f9c8f05fb8c2364c7e29b1ef87"
         },
         {
           "tax_year": 2025,
@@ -81,8 +81,8 @@
           },
           "url": "https://tax.idaho.gov/wp-content/uploads/forms/EIN00046/EIN00046_03-02-2026.pdf",
           "official": true,
-          "retrieved": "2026-11-11",
-          "content_sha256": "952263e92f7c096b10aba50555cc7c166c78efc3b6ce6e5029d4837404553005"
+          "retrieved": "2026-12-21",
+          "content_sha256": "502b15effde4a654d13a4d76b98aaae8510de6f9c8f05fb8c2364c7e29b1ef87"
         }
       ]
     }

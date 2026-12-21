@@ -328,7 +328,9 @@ GA_SCHEDULE_YEARS = range(2018, 2024)
 # Plus 24 Illinois 2025-2028 answers: the exemption is that year's figure, not the 2024 one
 # (single and joint, three incomes above the exemption). Plus 48 Illinois 2018-2023 answers
 # that now refuse, because no exemption is on file before 2024 (single and joint, four incomes).
-CHANGED_OUT = 3988
+# Plus 72 lookups and 1 resource read of N.C. Gen. Stat. § 105-153.7 after S.L. 2026-41
+# replaced the post-2026 3.99% rate with the 2027-2032 schedule.
+CHANGED_OUT = 4061
 # Answers that newly list a Canada row or publication and sit outside the allowlists above.
 # A search in every jurisdiction ranks the Canada rows among the others, and the newest-first
 # publication pages list the CRA guidance. Each is the pinned base answer, byte for byte,
@@ -364,8 +366,8 @@ SCHEDULE_UPDATES: dict[str, Collection[int]] = {
     "WA": {2022, 2026, 2027, 2028},
     # Oregon 2025 OR-40 single standard deduction ($2,835), carried forward.
     "OR": {2025, 2026, 2027, 2028},
-    # Illinois personal exemption: 2025 IL-1040 instructions, 2026 IL-700-T. 2027 and 2028
-    # carry the 2026 figure. 2018-2023 refuse: no exemption is on file before 2024.
+    # Illinois personal exemption: 2025 IL-1040 instructions, 2026 IL-700-T, 2027 IL-700-T.
+    # 2028 carries the 2027 figure. 2018-2023 refuse: no exemption is on file before 2024.
     "IL": {2018, 2019, 2020, 2021, 2022, 2023, 2025, 2026, 2027, 2028},
 }
 
@@ -458,12 +460,15 @@ def _allowed(key: str) -> tuple[bool, bool]:
         # Other GA years: note-only, decided in `_compare` after stripping the note.
         return False, False
     kind, *rest = key.split("|")
-    # The Oklahoma § 2355 row's source cite was corrected. Lookups of that row may
-    # change; the stored summary text does not.
+    # The Oklahoma § 2355 source cite and the North Carolina § 105-153.7 rate summary
+    # were corrected. Lookups of those rows may change.
     if kind == "lookup" and rest[0] in (
         "2355",
         "Okla. Stat. tit. 68, § 2355",
         "ok-stat-68-2355",
+        "105-153.7",
+        "N.C. Gen. Stat. § 105-153.7",
+        "nc-stat-ncgs-105-153-7",
     ):
         return True, False
     if kind == "search":
@@ -476,7 +481,9 @@ def _allowed(key: str) -> tuple[bool, bool]:
         ), False
     if kind == "resource":
         return (
-            key in CORRECTED_RESOURCES or key in SLASH_RESOURCES or key == "resource|OK|2355"
+            key in CORRECTED_RESOURCES
+            or key in SLASH_RESOURCES
+            or key in {"resource|OK|2355", "resource|NC|105-153.7"}
         ), False
     # The publication pages gained the 2027 revenue procedure and two Hacienda rows,
     # and the Hacienda summaries gained an English line.

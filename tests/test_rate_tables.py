@@ -2002,14 +2002,15 @@ def _illinois_exemption(tax_year: int, status: str, agi: float = 100000.0) -> tu
         (2024, 2775.0, 5550.0),
         (2025, 2850.0, 5700.0),
         (2026, 2925.0, 5850.0),
-        (2027, 2925.0, 5850.0),
+        (2027, 3025.0, 6050.0),
     ],
 )
 def test_illinois_exemption_follows_the_tax_year(
     tax_year: int, single: float, joint: float
 ) -> None:
     # 2025 IL-1040 instructions: $2,850 single, $5,700 joint. 2026 IL-700-T: $2,925 per
-    # exemption, so $5,850 for two. 2027 reuses 2026. Years before 2024 refuse.
+    # exemption, so $5,850 for two. 2027 IL-700-T: $3,025 per exemption, so $6,050 for two.
+    # Years before 2024 refuse.
     for status, exemption in (("single", single), ("married_joint", joint)):
         assert _illinois_exemption(tax_year, status) == (
             exemption,
@@ -2026,7 +2027,7 @@ def test_illinois_tax_by_year_at_100000_agi() -> None:
         (2024, 4812.64, 4675.28),
         (2025, 4808.93, 4667.85),
         (2026, 4805.21, 4660.43),
-        (2027, 4805.21, 4660.43),
+        (2027, 4800.26, 4650.53),
     ]
 
 
@@ -2036,7 +2037,8 @@ def test_illinois_head_of_household_and_separate_follow_single_where_sourced() -
             assert _illinois_exemption(year, status) == _illinois_exemption(year, "single")
     assert _illinois_exemption(2025, "hoh")[0] == 2850.0
     assert _illinois_exemption(2025, "mfs")[0] == 2850.0
-    # The 2026 IL-700-T states no head-of-household or separate column, so those refuse.
+    # The 2026 and 2027 IL-700-T booklets state no head-of-household or separate column,
+    # so those refuse.
     for year in (2026, 2027):
         for status in ("head_of_household", "married_separate"):
             with pytest.raises(SafetyViolationError, match=r"tax year 202[67]"):
@@ -2055,6 +2057,8 @@ async def test_illinois_exemption_reaches_the_client_through_the_tool() -> None:
             (2025, "married_joint", 4667.85),
             (2026, "single", 4805.21),
             (2026, "married_joint", 4660.43),
+            (2027, "single", 4800.26),
+            (2027, "married_joint", 4650.53),
         ):
             result = await client.call_tool(
                 "compliance_evaluate_state_residency",
@@ -2079,6 +2083,7 @@ def test_illinois_rate_table_and_manifest_pin_the_2025_and_2026_exemptions() -> 
     assert il["exemption_2025"]["single"] == 2850.0
     assert il["exemption_2025"]["mfj"] == 5700.0
     assert il["exemption_2026"] == {"single": 2925.0, "mfj": 5850.0}
+    assert il["exemption_2027"] == {"single": 3025.0, "mfj": 6050.0}
     catalog = load_catalog(with_manifest=True)
     assert manifest_errors(catalog) == []
     entry = next(e for e in catalog.manifest if e["id"] == "il-rates")
@@ -2086,14 +2091,19 @@ def test_illinois_rate_table_and_manifest_pin_the_2025_and_2026_exemptions() -> 
         (s["tax_year"], name): (value, s["url"].rsplit("/", 1)[-1])
         for s in entry["year_sources"]
         for name, value in s["values"].items()
-        if name.startswith(("exemption_2025.", "exemption_2026."))
+        if name.startswith(("exemption_2025.", "exemption_2026.", "exemption_2027."))
         and name.endswith((".single", ".mfj"))
     }
     assert pinned == {
         (2025, "exemption_2025.single"): (2850.0, "il-1040-instr.pdf"),
         (2025, "exemption_2025.mfj"): (5700.0, "il-1040-instr.pdf"),
         (2026, "exemption_2026.single"): (2925.0, "il-700-t.pdf"),
+        (2027, "exemption_2027.single"): (3025.0, "il-700-t.pdf"),
+        (2027, "exemption_2027.mfj"): (6050.0, "il-700-t.pdf"),
     }
+    urls = {s["tax_year"]: s["url"] for s in entry["year_sources"] if s["tax_year"] in (2026, 2027)}
+    assert urls[2026].endswith("/2026/il-700-t.pdf")
+    assert urls[2027].endswith("/2027/il-700-t.pdf")
 
 
 def test_illinois_2025_exemption_matches_the_statute_summary_and_its_doc() -> None:
@@ -2147,3 +2157,33 @@ def test_illinois_exemption_floor_is_the_lowest_year_key() -> None:
 def test_illinois_2024_still_answers_single_and_joint() -> None:
     assert _illinois_exemption(2024, "single") == (2775.0, 4812.64)
     assert _illinois_exemption(2024, "mfj") == (5550.0, 4675.28)
+
+
+@pytest.mark.parametrize(
+    ("tax_year", "rate", "rate_desc"),
+    [
+        (2026, 0.0399, "Flat 3.99% rate (2026 statutory rate)"),
+        (2027, 0.0349, "Flat 3.49% rate (2027-2029 statutory rate)"),
+        (2028, 0.0349, "Flat 3.49% rate (2027-2029 statutory rate)"),
+        (2030, 0.0324, "Flat 3.24% rate (2030-2032 statutory rate)"),
+        (2033, 0.0299, "Flat 2.99% rate (after 2032; FY 2033-34+ revenue triggers)"),
+    ],
+)
+def test_north_carolina_rate_follows_the_tax_year(
+    tax_year: int, rate: float, rate_desc: str
+) -> None:
+    # G.S. 105-153.7 as amended by S.L. 2026-41 §44.1(a): 3.99% in 2026, 3.49% in
+    # 2027-2029, 3.24% in 2030-2032, and 2.99% after 2032, subject to revenue triggers.
+    nc = compliance.RATE_TABLES["NC"]
+    step = compliance._year_step(nc["rates"], tax_year, nc)
+    assert step["rate"] == rate
+    answer = _resident_tax("NC", tax_year, 100000.0)
+    assert answer["estimated_state_tax"] == round((100000.0 - 12750.0) * rate, 2)
+    assert answer["rate_description"] == rate_desc
+
+
+def test_north_carolina_2027_head_of_household_keeps_the_sourced_deduction() -> None:
+    answer = _resident_tax("NC", 2027, 100000.0, "head_of_household")
+    assert answer["estimated_state_tax"] == round((100000.0 - 19125.0) * 0.0349, 2)
+    separate = _resident_tax("NC", 2027, 100000.0, "married_separate")
+    assert separate["estimated_state_tax"] == round((100000.0 - 12750.0) * 0.0349, 2)

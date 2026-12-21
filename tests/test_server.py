@@ -948,6 +948,36 @@ def test_evaluate_state_residency_cases() -> None:
     # Taxable: 100k - 12,750 = 87,250 * 0.0399
     assert nc_2026["tax_computation"]["estimated_state_tax"] == round(87250.0 * 0.0399, 2)
 
+    nc_2027 = server.evaluate_state_residency(
+        jurisdiction="NC",
+        days_in_state=190,
+        federal_agi=100000.0,
+        filing_status="single",
+        tax_year=2027,
+    )
+    # Taxable: 100k - 12,750 = 87,250 * 0.0349
+    assert nc_2027["tax_computation"]["estimated_state_tax"] == round(87250.0 * 0.0349, 2)
+
+    nc_2030 = server.evaluate_state_residency(
+        jurisdiction="NC",
+        days_in_state=190,
+        federal_agi=100000.0,
+        filing_status="single",
+        tax_year=2030,
+    )
+    # Taxable: 100k - 12,750 = 87,250 * 0.0324
+    assert nc_2030["tax_computation"]["estimated_state_tax"] == round(87250.0 * 0.0324, 2)
+
+    nc_2033 = server.evaluate_state_residency(
+        jurisdiction="NC",
+        days_in_state=190,
+        federal_agi=100000.0,
+        filing_status="single",
+        tax_year=2033,
+    )
+    # Taxable: 100k - 12,750 = 87,250 * 0.0299
+    assert nc_2033["tax_computation"]["estimated_state_tax"] == round(87250.0 * 0.0299, 2)
+
     # 15. Virginia (VA) - actual residency and graduated brackets
     va_nonres = server.evaluate_state_residency(
         jurisdiction="VA",
