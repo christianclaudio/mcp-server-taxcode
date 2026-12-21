@@ -48,8 +48,8 @@
       "edition": "not_recorded",
       "official": true,
       "licence": "not_recorded",
-      "retrieved": "2026-10-23",
-      "content_sha256": "c447dacbfab0146235b9c0d1d7360eb108201484aa8701bf2dd12c9bc4d1f334",
+      "retrieved": "2026-12-21",
+      "content_sha256": "827a1f1bbe7b6f8ca27065ed583c58e4602b946c392d4410da16c983f52a8a59",
       "enacting_law": "not_recorded",
       "effective_date": "not_recorded",
       "verification": "summary",
@@ -116,10 +116,21 @@
           "values": {
             "exemption_2026.single": 2925.0
           },
-          "url": "https://tax.illinois.gov/content/dam/soi/en/web/tax/forms/withholding/documents/currentyear/il-700-t.pdf",
+          "url": "https://tax.illinois.gov/content/dam/soi/en/web/tax/forms/withholding/documents/2026/il-700-t.pdf",
           "official": true,
-          "retrieved": "2026-12-14",
+          "retrieved": "2026-12-21",
           "content_sha256": "f8f05eda8025bc8b80b7dee5fa9a69af04e2c32b3320386ace7027b5fc6d635e"
+        },
+        {
+          "tax_year": 2027,
+          "values": {
+            "exemption_2027.single": 3025.0,
+            "exemption_2027.mfj": 6050.0
+          },
+          "url": "https://tax.illinois.gov/content/dam/soi/en/web/tax/forms/withholding/documents/2027/il-700-t.pdf",
+          "official": true,
+          "retrieved": "2026-12-21",
+          "content_sha256": "43a94136ebaa15171a95f26d11504f0c3144e3bcbf033b94ed2d19588e93a2c1"
         }
       ]
     },

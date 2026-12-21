@@ -44,12 +44,12 @@
         {
           "tax_year": 2022,
           "values": {
-            "rates[4].rate": 0.0499
+            "rates[7].rate": 0.0499
           },
           "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.7.pdf",
           "official": true,
-          "retrieved": "2026-11-02",
-          "content_sha256": "dde8faf990d13e1a2c9f97d2e7f3c6d07f6fe79d139a515483db21dd63d33f22"
+          "retrieved": "2026-12-21",
+          "content_sha256": "a5d1e302f8b655754dc1e084e822e7fe96807dea0cfccccbaf38f5f83b309220"
         },
         {
           "tax_year": 2022,
@@ -58,18 +58,18 @@
           },
           "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.5.pdf",
           "official": true,
-          "retrieved": "2026-11-11",
-          "content_sha256": "fe352c7bc0f4cac0df6125067a1787b103026746b1f4c7fe48af969a3849e295"
+          "retrieved": "2026-12-21",
+          "content_sha256": "b760138447cd047a39d99d881c8d0f58b0ce2b0c478aabbb31f21702654f83ba"
         },
         {
           "tax_year": 2023,
           "values": {
-            "rates[3].rate": 0.0475
+            "rates[6].rate": 0.0475
           },
           "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.7.pdf",
           "official": true,
-          "retrieved": "2026-11-02",
-          "content_sha256": "dde8faf990d13e1a2c9f97d2e7f3c6d07f6fe79d139a515483db21dd63d33f22"
+          "retrieved": "2026-12-21",
+          "content_sha256": "a5d1e302f8b655754dc1e084e822e7fe96807dea0cfccccbaf38f5f83b309220"
         },
         {
           "tax_year": 2023,
@@ -78,8 +78,8 @@
           },
           "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.5.pdf",
           "official": true,
-          "retrieved": "2026-11-11",
-          "content_sha256": "fe352c7bc0f4cac0df6125067a1787b103026746b1f4c7fe48af969a3849e295"
+          "retrieved": "2026-12-21",
+          "content_sha256": "b760138447cd047a39d99d881c8d0f58b0ce2b0c478aabbb31f21702654f83ba"
         },
         {
           "tax_year": 2024,
@@ -88,18 +88,18 @@
           },
           "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.5.pdf",
           "official": true,
-          "retrieved": "2026-11-11",
-          "content_sha256": "fe352c7bc0f4cac0df6125067a1787b103026746b1f4c7fe48af969a3849e295"
+          "retrieved": "2026-12-21",
+          "content_sha256": "b760138447cd047a39d99d881c8d0f58b0ce2b0c478aabbb31f21702654f83ba"
         },
         {
           "tax_year": 2025,
           "values": {
-            "rates[1].rate": 0.0425
+            "rates[4].rate": 0.0425
           },
           "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.7.pdf",
           "official": true,
-          "retrieved": "2026-11-02",
-          "content_sha256": "dde8faf990d13e1a2c9f97d2e7f3c6d07f6fe79d139a515483db21dd63d33f22"
+          "retrieved": "2026-12-21",
+          "content_sha256": "a5d1e302f8b655754dc1e084e822e7fe96807dea0cfccccbaf38f5f83b309220"
         },
         {
           "tax_year": 2025,
@@ -108,18 +108,18 @@
           },
           "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.5.pdf",
           "official": true,
-          "retrieved": "2026-11-11",
-          "content_sha256": "fe352c7bc0f4cac0df6125067a1787b103026746b1f4c7fe48af969a3849e295"
+          "retrieved": "2026-12-21",
+          "content_sha256": "b760138447cd047a39d99d881c8d0f58b0ce2b0c478aabbb31f21702654f83ba"
         },
         {
           "tax_year": 2026,
           "values": {
-            "rates[0].rate": 0.0399
+            "rates[3].rate": 0.0399
           },
           "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.7.pdf",
           "official": true,
-          "retrieved": "2026-11-02",
-          "content_sha256": "dde8faf990d13e1a2c9f97d2e7f3c6d07f6fe79d139a515483db21dd63d33f22"
+          "retrieved": "2026-12-21",
+          "content_sha256": "a5d1e302f8b655754dc1e084e822e7fe96807dea0cfccccbaf38f5f83b309220"
         },
         {
           "tax_year": 2026,
@@ -128,8 +128,48 @@
           },
           "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.5.pdf",
           "official": true,
-          "retrieved": "2026-11-11",
-          "content_sha256": "fe352c7bc0f4cac0df6125067a1787b103026746b1f4c7fe48af969a3849e295"
+          "retrieved": "2026-12-21",
+          "content_sha256": "b760138447cd047a39d99d881c8d0f58b0ce2b0c478aabbb31f21702654f83ba"
+        },
+        {
+          "tax_year": 2027,
+          "values": {
+            "rates[2].rate": 0.0349
+          },
+          "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.7.pdf",
+          "official": true,
+          "retrieved": "2026-12-21",
+          "content_sha256": "a5d1e302f8b655754dc1e084e822e7fe96807dea0cfccccbaf38f5f83b309220"
+        },
+        {
+          "tax_year": 2027,
+          "values": {
+            "exemption_hoh_2027": 19125.0
+          },
+          "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.5.pdf",
+          "official": true,
+          "retrieved": "2026-12-21",
+          "content_sha256": "b760138447cd047a39d99d881c8d0f58b0ce2b0c478aabbb31f21702654f83ba"
+        },
+        {
+          "tax_year": 2030,
+          "values": {
+            "rates[1].rate": 0.0324
+          },
+          "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.7.pdf",
+          "official": true,
+          "retrieved": "2026-12-21",
+          "content_sha256": "a5d1e302f8b655754dc1e084e822e7fe96807dea0cfccccbaf38f5f83b309220"
+        },
+        {
+          "tax_year": 2033,
+          "values": {
+            "rates[0].rate": 0.0299
+          },
+          "url": "https://www.ncleg.gov/EnactedLegislation/Statutes/PDF/BySection/Chapter_105/GS_105-153.7.pdf",
+          "official": true,
+          "retrieved": "2026-12-21",
+          "content_sha256": "a5d1e302f8b655754dc1e084e822e7fe96807dea0cfccccbaf38f5f83b309220"
         }
       ]
     }

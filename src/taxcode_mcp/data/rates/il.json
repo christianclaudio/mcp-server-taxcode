@@ -36,6 +36,10 @@
     "exemption_2026": {
       "single": 2925.0,
       "mfj": 5850.0
+    },
+    "exemption_2027": {
+      "single": 3025.0,
+      "mfj": 6050.0
     }
   }
 }

@@ -703,6 +703,10 @@ RETRIEVED = {
     # manifest/wy.json (hashes ffced323… and 47bb2fff…).
     "SD": "2026-11-10",
     "WY": "2026-11-10",
+    # The 2024 IL-1040 instructions and the 2024 Idaho EIN00046 booklet were re-fetched
+    # after the pinned PDFs changed; encoded figures were unchanged.
+    "IL": "2026-12-21",
+    "ID": "2026-12-21",
 }
 # Rate-table sources whose pages inject per-request script tokens, so no reproducible hash.
 READ_WITHOUT_BYTES: set[str] = {"CAN"}
