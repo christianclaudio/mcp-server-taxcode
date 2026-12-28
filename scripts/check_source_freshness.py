@@ -7,8 +7,9 @@ weekly ``drift-check`` job, not on pull requests.
 
 Each request is tried up to three times (2 s, then 5 s apart). A host that still times
 out or drops the connection is unreachable: it is printed as ``⚠️ unreachable`` and its
-other URLs are skipped. A source that returns HTTP 403, 429, or any 5xx is also reported
-as ``⚠️ unreachable`` (that URL only; other URLs on the same host are still fetched).
+other URLs are skipped. A source that returns HTTP 201, 202, 403, 429, or any 5xx is also
+reported as ``⚠️ unreachable`` (that URL only; other URLs on the same host are still
+fetched). HTTP 201 and 202 on GET are treated as WAF or bot-challenge answers.
 ``--previous-state`` reads the hosts the last run could not reach and ``--state-out``
 writes this run's (a JSON list of host names).
 
@@ -347,12 +348,16 @@ def _is_server_error_status(status: int | None) -> bool:
 
 
 def _is_blocked_status(status: int | None) -> bool:
-    """True for HTTP 403, 429, or a 5xx (500-599). Status 600 and above is not a 5xx."""
-    return status in (403, 429) or _is_server_error_status(status)
+    """True for HTTP 201, 202, 403, 429, or a 5xx (500-599).
+
+    201 and 202 on GET are treated as WAF or bot-challenge answers, not as a
+    successful fetch. Status 600 and above is not a 5xx.
+    """
+    return status in (201, 202, 403, 429) or _is_server_error_status(status)
 
 
 def _is_unreachable_result(result: FetchResult) -> bool:
-    """Connection failure, or a blocked HTTP status (403, 429, or a 5xx)."""
+    """Connection failure, or a blocked HTTP status (201, 202, 403, 429, or a 5xx)."""
     return result.unreachable or _is_blocked_status(result.status)
 
 
@@ -607,8 +612,9 @@ def _calendar_backstop(newest: int, report: Report) -> None:
 def _warn_unreachable(report: Report, label: str, url: str, result: FetchResult) -> None:
     """Name the host that failed: the redirect target when a followed redirect failed.
 
-    That covers a target that could not be reached and one that answered 403, 429, or a
-    5xx, so the host is taken from the target URL rather than from ``unreachable_host``.
+    That covers a target that could not be reached and one that answered 201, 202, 403,
+    429, or a 5xx, so the host is taken from the target URL rather than from
+    ``unreachable_host``.
     """
     report.unreachable += 1
     target = result.final_url

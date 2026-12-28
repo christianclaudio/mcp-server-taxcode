@@ -548,6 +548,25 @@ def test_http_403_or_429_is_unreachable(
     assert "❌" not in text
 
 
+@pytest.mark.parametrize("status", [201, 202])
+def test_http_201_or_202_is_unreachable(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], status: int, waits: list[float]
+) -> None:
+    code, _, net = _run(tmp_path, _routes(pdf=[(status, b"challenge")]))
+    text = _output(capsys)
+    assert code == 0
+    assert net.hits["/sample.pdf"] == 1
+    assert waits == []
+    assert (
+        "⚠️ unreachable: us-sample https://files.vendor.test/sample.pdf (files.vendor.test)" in text
+    )
+    assert text.splitlines()[-1] == (
+        "checked 0, changed 0, gone 0, unpinned 0, newer 0, unreachable 1"
+    )
+    assert "::error::" not in text
+    assert "❌" not in text
+
+
 @pytest.mark.parametrize("status", [301, 401, 451, 600])
 def test_unexpected_http_status_fails_the_monitor(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], status: int, waits: list[float]
@@ -586,6 +605,62 @@ def test_a_blocked_url_does_not_skip_other_urls_on_the_same_host(
         "checked 1, changed 0, gone 0, unpinned 0, newer 0, unreachable 1"
     )
     assert "::error::" not in text
+
+
+@pytest.mark.parametrize("status", [201, 202])
+def test_a_201_or_202_url_does_not_skip_other_urls_on_the_same_host(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], status: int
+) -> None:
+    extra = [
+        {
+            "kind": "publication",
+            "id": "us-second",
+            "url": SECOND_URL,
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-18",
+        }
+    ]
+    routes = _routes(pdf=[(status, b"challenge")])
+    routes["/second.pdf"] = [(200, PDF_BODY)]
+    code, _, net = _run(tmp_path, routes, extra_entries=extra)
+    text = _output(capsys)
+    assert code == 0
+    assert net.hits["/sample.pdf"] == 1
+    assert net.hits["/second.pdf"] == 1
+    assert "⚠️ unreachable: us-sample" in text
+    assert "⚠️ unreachable: us-second" not in text
+    assert text.splitlines()[-1] == (
+        "checked 1, changed 0, gone 0, unpinned 0, newer 0, unreachable 1"
+    )
+    assert "::error::" not in text
+
+
+@pytest.mark.parametrize("status", [201, 202])
+def test_a_201_or_202_does_not_hide_a_changed_source(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], status: int
+) -> None:
+    extra = [
+        {
+            "kind": "publication",
+            "id": "us-second",
+            "url": SECOND_URL,
+            "content_sha256": _sha(PDF_BODY),
+            "retrieved": "2026-11-18",
+        }
+    ]
+    routes = _routes(pdf=[(status, b"challenge")])
+    routes["/second.pdf"] = [(200, OTHER_PDF)]
+    code, _, net = _run(tmp_path, routes, extra_entries=extra)
+    text = _output(capsys)
+    assert code == 1
+    assert net.hits["/sample.pdf"] == 1
+    assert net.hits["/second.pdf"] == 1
+    assert "⚠️ unreachable: us-sample" in text
+    assert f"❌ Source changed: us-second {SECOND_URL}" in text
+    assert "::error::" not in text
+    assert text.splitlines()[-1] == (
+        "checked 1, changed 1, gone 0, unpinned 0, newer 0, unreachable 1"
+    )
 
 
 class FlakyNetwork(RoutedNetwork):
@@ -1300,7 +1375,7 @@ def test_an_unreachable_redirect_target_does_not_skip_the_origins_other_urls(
     )
 
 
-@pytest.mark.parametrize(("status", "hits"), [(403, 1), (429, 1), (503, 3)])
+@pytest.mark.parametrize(("status", "hits"), [(201, 1), (202, 1), (403, 1), (429, 1), (503, 3)])
 def test_a_blocked_redirect_target_is_named_in_the_warning(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -1308,7 +1383,7 @@ def test_a_blocked_redirect_target_is_named_in_the_warning(
     status: int,
     hits: int,
 ) -> None:
-    """A target that answers 403, 429, or a 5xx on every try is named, and no host is saved."""
+    """A target that answers 201, 202, 403, 429, or a 5xx is named, and no host is saved."""
     routes = _routes()
     routes["/sample.pdf"] = [(301, b"")]
     routes["/moved.pdf"] = [(status, b"")]
