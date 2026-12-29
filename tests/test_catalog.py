@@ -707,6 +707,9 @@ RETRIEVED = {
     # after the pinned PDFs changed; encoded figures were unchanged.
     "IL": "2026-12-21",
     "ID": "2026-12-21",
+    # The 2024 Delaware PIT-RES instructions PDF was re-fetched after the pinned
+    # file changed; encoded figures were unchanged.
+    "DE": "2026-12-29",
 }
 # Rate-table sources whose pages inject per-request script tokens, so no reproducible hash.
 READ_WITHOUT_BYTES: set[str] = {"CAN"}

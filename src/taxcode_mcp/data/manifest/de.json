@@ -22,8 +22,8 @@
       "edition": "not_recorded",
       "official": true,
       "licence": "not_recorded",
-      "retrieved": "2026-10-22",
-      "content_sha256": "aabd2f4fec01ef32246fce669fc3468d0644a3c117fd9e845abcacf265750b1b",
+      "retrieved": "2026-12-29",
+      "content_sha256": "713a885f4e1ad9328ef95275b34a1e8abb80e5edd66e578a1da2110883f0e2bd",
       "enacting_law": "not_recorded",
       "effective_date": "not_recorded",
       "verification": "summary",
@@ -38,8 +38,8 @@
           },
           "url": "https://revenuefiles.delaware.gov/2024/PIT_2024_Forms/PIT_Instructions/PIT-RES_TY24_2024-01_Instructions.pdf",
           "official": true,
-          "retrieved": "2026-11-11",
-          "content_sha256": "aabd2f4fec01ef32246fce669fc3468d0644a3c117fd9e845abcacf265750b1b"
+          "retrieved": "2026-12-29",
+          "content_sha256": "713a885f4e1ad9328ef95275b34a1e8abb80e5edd66e578a1da2110883f0e2bd"
         }
       ]
     }
